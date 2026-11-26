@@ -4,10 +4,10 @@
 </style>
 
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useForm, router } from '@inertiajs/vue3';
 import { alertStore } from '@/Utils/alertStore';
-import { Clock, CheckCircle, Paperclip, UploadCloud, Printer, Inbox, Pencil, Trash2, X, FileText, Save } from 'lucide-vue-next';
+import { Clock, CheckCircle, Paperclip, UploadCloud, Printer, Inbox, Pencil, Trash2, X, FileText, Save, Lock } from 'lucide-vue-next';
 
 import CustomInput from '@/Components/Form/CustomInput.vue';
 import CustomTable from '@/Components/CustomTable.vue';
@@ -18,49 +18,91 @@ const props = defineProps({
     pesananList: Array,
     currentUser: Object,
     currentVendorId: String,
+    mode: {
+        type: String,
+        default: 'produksi', // 'desain' | 'produksi'
+    },
 });
+
+const isDesainTab = computed(() => props.mode === 'desain');
 
 const headers = ['ID Pesanan', 'Customer', 'Deadline', 'Status', 'Aksi'];
 const headersProses = ['Kategori', 'Pelaksana', 'Instruksi / Keterangan', 'Qty', 'Status', 'Aksi'];
 
-// State untuk Sub-Tab Kategori Produksi
-const activeSubTab = ref('SEMUA');
-const subTabs = [
-    { key: 'SEMUA', label: 'SEMUA' },
-    { key: 'DIGITAL', label: 'DIGITAL' },
-    { key: 'OFFSET', label: 'OFFSET' },
-    { key: 'INDOOR', label: 'INDOOR' },
-    { key: 'OUTDOOR', label: 'OUTDOOR' },
-    { key: 'SABLON', label: 'SABLON' },
-    { key: 'DESAIN', label: 'DESAIN' },
-];
+// State untuk Sub-Tab Kategori
+const activeSubTab = ref(isDesainTab.value ? 'DESAIN' : 'SEMUA');
+
+watch(isDesainTab, (val) => {
+    activeSubTab.value = val ? 'DESAIN' : 'SEMUA';
+});
+
+const subTabs = computed(() => {
+    if (isDesainTab.value) {
+        return [{ key: 'DESAIN', label: 'DESAIN' }];
+    }
+    return [
+        { key: 'SEMUA', label: 'SEMUA' },
+        { key: 'DIGITAL', label: 'DIGITAL' },
+        { key: 'OFFSET', label: 'OFFSET' },
+        { key: 'INDOOR', label: 'INDOOR' },
+        { key: 'OUTDOOR', label: 'OUTDOOR' },
+        { key: 'SABLON', label: 'SABLON' },
+    ];
+});
+
+// Cek apakah pesanan masih punya jadwal kategori 'desain' yang belum selesai
+const isWaitingDesain = (pesanan) => {
+    if (!pesanan?.pesanan_item) return false;
+    return pesanan.pesanan_item.some(item =>
+        item.pesanan_item_produksi?.some(prod =>
+            prod.kategori_produksi?.toLowerCase() === 'desain' &&
+            prod.status_pengerjaan !== 'selesai'
+        )
+    );
+};
+
+// Di Tab Produksi, baris yang masih menunggu proses desain di-disable
+const isRowDisabled = (pesanan) => {
+    return !isDesainTab.value && isWaitingDesain(pesanan);
+};
+
+const matchScheduleCategory = (prod, catKey) => {
+    if (!prod?.kategori_produksi) return false;
+    const cat = prod.kategori_produksi.toUpperCase();
+    if (cat === catKey) {
+        if (isDesainTab.value && catKey === 'DESAIN') {
+            return prod.status_pengerjaan !== 'selesai';
+        }
+        return true;
+    }
+    return false;
+};
 
 const filteredPesananList = computed(() => {
     if (!props.pesananList) return [];
-    if (activeSubTab.value === 'SEMUA') {
+    if (!isDesainTab.value && activeSubTab.value === 'SEMUA') {
         return props.pesananList;
     }
+    const targetKey = isDesainTab.value ? 'DESAIN' : activeSubTab.value;
     return props.pesananList.filter(pesanan => {
         if (!pesanan.pesanan_item) return false;
         return pesanan.pesanan_item.some(item => {
             if (!item.pesanan_item_produksi) return false;
-            return item.pesanan_item_produksi.some(prod =>
-                prod.kategori_produksi && prod.kategori_produksi.toUpperCase() === activeSubTab.value
-            );
+            return item.pesanan_item_produksi.some(prod => matchScheduleCategory(prod, targetKey));
         });
     });
 });
 
 const getCategoryCount = (catKey) => {
     if (!props.pesananList) return 0;
-    if (catKey === 'SEMUA') {
+    if (!isDesainTab.value && catKey === 'SEMUA') {
         return props.pesananList.length;
     }
     let count = 0;
     props.pesananList.forEach(pesanan => {
         pesanan.pesanan_item?.forEach(item => {
             item.pesanan_item_produksi?.forEach(prod => {
-                if (prod.kategori_produksi && prod.kategori_produksi.toUpperCase() === catKey) {
+                if (matchScheduleCategory(prod, catKey)) {
                     count++;
                 }
             });
@@ -122,11 +164,29 @@ const canEditItemSpec = () => {
 };
 
 // ==========================================
+// FILTER ITEM & JADWAL KHUSUS TAB DESAIN
+// ==========================================
+const modalItems = computed(() => {
+    const items = selectedPesananDetail.value?.pesanan_item || [];
+    if (!isDesainTab.value) return items;
+    return items.filter(item =>
+        item.pesanan_item_produksi?.some(prod => prod.kategori_produksi?.toLowerCase() === 'desain')
+    );
+});
+
+const getDisplayedSchedules = (item) => {
+    const schedules = item?.pesanan_item_produksi || [];
+    if (!isDesainTab.value) return schedules;
+    return schedules.filter(prod => prod.kategori_produksi?.toLowerCase() === 'desain');
+};
+
+// ==========================================
 // LOGIC MODAL DETAIL & EDIT FILE / CATATAN
 // ==========================================
 const isDetailModalOpen = ref(false);
 const selectedPesananDetail = ref(null);
 const editingItemId = ref(null);
+const initialExistingFiles = ref([]);
 const fileInputRef = ref(null);
 
 const itemEditForm = useForm({
@@ -136,8 +196,12 @@ const itemEditForm = useForm({
 });
 
 const openDetailModal = (pesanan) => {
+    if (isRowDisabled(pesanan)) {
+        return alertStore.show('Menunggu proses desain selesai terlebih dahulu.', 'warning');
+    }
     selectedPesananDetail.value = pesanan;
     editingItemId.value = null;
+    initialExistingFiles.value = [];
     itemEditForm.reset();
     isDetailModalOpen.value = true;
 };
@@ -146,19 +210,23 @@ const closeDetailModal = () => {
     isDetailModalOpen.value = false;
     selectedPesananDetail.value = null;
     editingItemId.value = null;
+    initialExistingFiles.value = [];
     itemEditForm.reset();
 };
 
 const startEditItem = (item) => {
+    const currentFiles = [...getFileList(item)];
     editingItemId.value = item.id;
+    initialExistingFiles.value = [...currentFiles];
     itemEditForm.clearErrors();
     itemEditForm.catatan = item.catatan || '';
-    itemEditForm.existing_files = [...getFileList(item)];
+    itemEditForm.existing_files = [...currentFiles];
     itemEditForm.new_files = [];
 };
 
 const cancelEditItem = () => {
     editingItemId.value = null;
+    initialExistingFiles.value = [];
     itemEditForm.reset();
     itemEditForm.clearErrors();
 };
@@ -180,19 +248,27 @@ const removeNewFile = (index) => {
 };
 
 const saveItemSpec = (item) => {
+    const fileDesainDiubah =
+        itemEditForm.new_files.length > 0 ||
+        JSON.stringify(itemEditForm.existing_files) !== JSON.stringify(initialExistingFiles.value);
+
+    if (isDesainTab.value && !fileDesainDiubah) {
+        alertStore.show('Apakah kamu sudah upload file desain?', 'warning');
+    }
+
     itemEditForm.post(route('produksi.item.update', item.id), {
         forceFormData: true,
         preserveScroll: true,
         onSuccess: (page) => {
-            // Sinkronkan data pesanan yang sedang dibuka di modal
-            const updatedPesananList = page?.props?.pesananList || props.pesananList;
-            if (selectedPesananDetail.value && Array.isArray(updatedPesananList)) {
-                const freshPesanan = updatedPesananList.find(p => p.id_pesan === selectedPesananDetail.value.id_pesan);
+            const updatedList = page?.props?.pesananProduksi || page?.props?.pesananList || props.pesananList;
+            if (selectedPesananDetail.value && Array.isArray(updatedList)) {
+                const freshPesanan = updatedList.find(p => p.id_pesan === selectedPesananDetail.value.id_pesan);
                 if (freshPesanan) {
                     selectedPesananDetail.value = freshPesanan;
                 }
             }
             editingItemId.value = null;
+            initialExistingFiles.value = [];
             itemEditForm.reset();
             alertStore.show('File desain & catatan berhasil diperbarui!', 'success');
         },
@@ -236,7 +312,7 @@ const submitUpdate = () => {
         forceFormData: true,
         onSuccess: () => {
             closeUpdateModal();
-            router.reload({ only: ['pesananList'], preserveScroll: true });
+            router.reload({ only: ['pesananProduksi', 'pesananList'], preserveScroll: true });
             alertStore.show('Progress diperbarui!', 'success');
         },
         onError: () => alertStore.show('Gagal memperbarui progress. Periksa file Anda.', 'error')
@@ -247,13 +323,13 @@ const submitUpdate = () => {
 <template>
     <div class="space-y-6">
 
-        <!-- 👇 SUB-TAB KATEGORI PRODUKSI (TERMASUK SEMUA) 👇 -->
+        <!-- SUB-TAB KATEGORI -->
         <div class="flex flex-wrap items-center gap-2 pb-2 border-b border-base-200">
             <button
                 v-for="tab in subTabs"
                 :key="tab.key"
                 @click="activeSubTab = tab.key"
-                class="flex items-center gap-2 px-4 py-2 text-xs font-bold uppercase transition-all rounded-xl border"
+                class="flex items-center gap-2 px-4 py-2 text-xs font-bold uppercase transition-all border rounded-xl"
                 :class="activeSubTab === tab.key ? 'bg-primary text-primary-content border-primary shadow-sm' : 'bg-base-100 text-base-content/70 border-base-300 hover:bg-base-200'"
             >
                 <span>{{ tab.label }}</span>
@@ -266,11 +342,16 @@ const submitUpdate = () => {
             </button>
         </div>
 
-        <!-- 👇 TABEL LIST PESANAN 👇 -->
+        <!-- TABEL LIST PESANAN -->
         <CustomTable :headers="headers" :pagination="false">
-            <tr v-for="pesanan in filteredPesananList" :key="pesanan.id_pesan" class="transition-colors hover:bg-base-200/50">
+            <tr
+                v-for="pesanan in filteredPesananList"
+                :key="pesanan.id_pesan"
+                class="transition-colors"
+                :class="isRowDisabled(pesanan) ? 'bg-base-200/50 opacity-65 select-none' : 'hover:bg-base-200/50'"
+            >
                 <!-- 1. ID Pesanan -->
-                <td class="px-4 py-4 font-mono text-xs font-bold whitespace-nowrap text-primary">
+                <td class="px-4 py-4 font-mono text-xs font-bold whitespace-nowrap" :class="isRowDisabled(pesanan) ? 'text-base-content/50' : 'text-primary'">
                     {{ pesanan.id_pesan }}
                 </td>
 
@@ -292,16 +373,28 @@ const submitUpdate = () => {
 
                 <!-- 4. Status -->
                 <td class="px-4 py-4 whitespace-nowrap">
-                    <span class="flex items-center gap-1.5 text-[10px] sm:text-xs font-bold px-2.5 py-1 rounded-full border border-blue-200 text-blue-600 bg-blue-50 w-fit">
+                    <span
+                        v-if="isRowDisabled(pesanan)"
+                        class="inline-flex items-center gap-1.5 text-[10px] sm:text-xs font-bold px-2.5 py-1 rounded-full border border-amber-300 text-amber-700 bg-amber-50 w-fit"
+                    >
+                        <Lock class="w-3 h-3" /> Menunggu proses desain
+                    </span>
+                    <span
+                        v-else
+                        class="flex items-center gap-1.5 text-[10px] sm:text-xs font-bold px-2.5 py-1 rounded-full border border-blue-200 text-blue-600 bg-blue-50 w-fit"
+                    >
                         <span class="w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse"></span> Sedang Diproses
                     </span>
                 </td>
 
                 <!-- 5. Aksi Pop-up -->
                 <td class="px-4 py-4 text-center whitespace-nowrap">
-                    <CustomTableAction v-slot="{ close }">
+                    <div v-if="isRowDisabled(pesanan)" class="inline-flex items-center gap-1 text-xs font-semibold text-amber-700/80">
+                        <span>Menunggu proses desain</span>
+                    </div>
+                    <CustomTableAction v-else v-slot="{ close }">
                         <div class="px-4 py-2 text-[10px] font-black text-base-content/40 uppercase tracking-widest border-b border-base-300/50 mb-1 text-left">
-                            Menu Produksi
+                            Menu {{ isDesainTab ? 'Desain' : 'Produksi' }}
                         </div>
 
                         <!-- Aksi: Detail Produk & Update Progress -->
@@ -340,7 +433,7 @@ const submitUpdate = () => {
             </tr>
         </CustomTable>
 
-        <!-- 👇 MODAL DETAIL PRODUK & PENGERJAAN 👇 -->
+        <!-- MODAL DETAIL PRODUK & PENGERJAAN -->
         <dialog class="modal" :class="{'modal-open': isDetailModalOpen}">
             <div class="max-w-5xl p-0 modal-box rounded-2xl">
                 <div class="flex items-center justify-between p-4 border-b sm:p-5 border-base-200 bg-base-50">
@@ -352,7 +445,7 @@ const submitUpdate = () => {
                 </div>
 
                 <div class="p-4 sm:p-5 max-h-[75vh] overflow-y-auto custom-scrollbar space-y-6">
-                    <div v-for="item in selectedPesananDetail?.pesanan_item" :key="item.id" class="overflow-hidden border shadow-sm rounded-xl border-base-200 bg-base-100">
+                    <div v-for="item in modalItems" :key="item.id" class="overflow-hidden border shadow-sm rounded-xl border-base-200 bg-base-100">
 
                         <!-- Bagian Detail Produk (Atas) -->
                         <div class="flex flex-col gap-4 p-4 border-b bg-base-50/30 border-base-200 sm:flex-row">
@@ -388,7 +481,6 @@ const submitUpdate = () => {
                                     </button>
                                 </div>
 
-                                <!-- Mode Tampilan Normal -->
                                 <template v-if="editingItemId !== item.id">
                                     <div v-if="getFileDisplay(item)" class="mb-2 flex flex-wrap gap-1.5">
                                         <template v-if="getFileDisplay(item).tipe === 'upload'">
@@ -416,7 +508,6 @@ const submitUpdate = () => {
                                     <p class="text-[11px] italic opacity-80 leading-tight border-l-2 border-base-300 pl-2 mt-1">"{{ item.catatan ?? "Tidak ada Catatan" }}"</p>
                                 </template>
 
-                                <!-- Mode Edit File Desain (Multi & All Format) + Catatan -->
                                 <form v-else @submit.prevent="saveItemSpec(item)" class="p-3 mt-1 space-y-3 border rounded-xl bg-base-200/50 border-base-300">
                                     <div>
                                         <label class="block text-[10px] font-black uppercase tracking-wider text-base-content/70 mb-1">
@@ -502,7 +593,7 @@ const submitUpdate = () => {
                                         <button
                                             type="submit"
                                             :disabled="itemEditForm.processing"
-                                            class="btn btn-xs btn-primary gap-1"
+                                            class="gap-1 btn btn-xs btn-primary"
                                         >
                                             <Save class="w-3 h-3" />
                                             {{ itemEditForm.processing ? 'Menyimpan...' : 'Simpan' }}
@@ -521,7 +612,7 @@ const submitUpdate = () => {
                         <div class="p-0 overflow-x-auto sm:p-2 [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-thumb]:bg-base-300 [&::-webkit-scrollbar-thumb]:rounded-full pb-2">
                             <div class="min-w-180">
                                 <CustomTable :headers="headersProses" class="bg-transparent border-none shadow-none">
-                                    <tr v-for="schedule in item.pesanan_item_produksi" :key="schedule.id" class="border-b border-base-200/50 hover:bg-base-200/30">
+                                    <tr v-for="schedule in getDisplayedSchedules(item)" :key="schedule.id" class="border-b border-base-200/50 hover:bg-base-200/30">
                                         <td class="px-4 py-3 text-xs whitespace-nowrap">
                                             <span class="px-2 py-0.5 font-bold uppercase text-[10px] bg-base-200 rounded-md border border-base-300">
                                                 {{ schedule.kategori_produksi || '-' }}
@@ -558,10 +649,9 @@ const submitUpdate = () => {
             <form method="dialog" class="modal-backdrop bg-base-content/20"><button @click="closeDetailModal">close</button></form>
         </dialog>
 
-        <!-- 👇 MODAL UPDATE PROGRESS 👇 -->
+        <!-- MODAL UPDATE PROGRESS -->
         <dialog class="modal" :class="{'modal-open': isUpdateModalOpen}">
             <div class="max-w-lg p-0 modal-box rounded-2xl z-100">
-                <!-- Header Modal -->
                 <div class="flex items-start justify-between p-4 border-b sm:items-center sm:p-5 border-base-200">
                     <div>
                         <h3 class="text-base font-bold text-base-content">
@@ -575,7 +665,6 @@ const submitUpdate = () => {
                 </div>
 
                 <form @submit.prevent="submitUpdate">
-                    <!-- Body Modal -->
                     <div class="p-4 sm:p-5 max-h-[70vh] overflow-y-auto space-y-5 custom-scrollbar">
                         <div>
                             <label class="block mb-1.5 text-[11px] font-black uppercase tracking-widest text-base-content/50">Laporan Pengerjaan <span v-if="!isViewOnly" class="text-error">*</span></label>
@@ -630,7 +719,6 @@ const submitUpdate = () => {
                         </div>
                     </div>
 
-                    <!-- Footer Modal -->
                     <div class="flex flex-col-reverse gap-3 p-4 border-t sm:p-5 sm:flex-row sm:justify-end border-base-200 bg-base-50/50 rounded-b-2xl">
                         <button type="button" @click="closeUpdateModal" class="w-full font-bold tracking-wider uppercase sm:w-auto btn btn-sm btn-ghost rounded-xl text-[10px] sm:text-xs">
                             {{ isViewOnly ? 'Tutup' : 'Batal' }}

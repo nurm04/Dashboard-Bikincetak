@@ -20,7 +20,28 @@ const props = defineProps({
     currentVendorId: String,
 });
 
-const activeTab = ref(isVendor.value ? 'pengerjaan' : 'alokasi');
+const activeTab = ref(isVendor.value ? 'desain' : 'alokasi');
+
+// Cek apakah pesanan masih memiliki jadwal kategori 'desain' yang belum selesai
+const hasPendingDesain = (pesanan) => {
+    if (!pesanan?.pesanan_item) return false;
+    return pesanan.pesanan_item.some(item =>
+        item.pesanan_item_produksi?.some(prod =>
+            prod.kategori_produksi?.toLowerCase() === 'desain' &&
+            prod.status_pengerjaan !== 'selesai'
+        )
+    );
+};
+
+// Cek apakah pesanan memiliki jadwal kategori 'desain' (baik sudah selesai maupun belum)
+const hasAnyDesain = (pesanan) => {
+    if (!pesanan?.pesanan_item) return false;
+    return pesanan.pesanan_item.some(item =>
+        item.pesanan_item_produksi?.some(prod =>
+            prod.kategori_produksi?.toLowerCase() === 'desain'
+        )
+    );
+};
 
 // Logic untuk mengecek apakah semua item sudah selesai
 const isReadyToShip = (pesanan) => {
@@ -47,9 +68,20 @@ const listAlokasi = computed(() =>
     props.pesananProduksi.filter(p => p.status_operasional === 'menunggu_diproses')
 );
 
-// Tab Pengerjaan: Status proses_pengerjaan TAPI BELUM siap kirim
-const listPengerjaan = computed(() =>
+// Pesanan yang sedang dalam tahap proses_pengerjaan dan belum siap kirim
+const listSedangDikerjakan = computed(() =>
     props.pesananProduksi.filter(p => p.status_operasional === 'proses_pengerjaan' && !isReadyToShip(p))
+);
+
+// Tab Desain: pesanan yang punya jadwal kategori 'desain' dan belum selesai
+const listDesain = computed(() =>
+    listSedangDikerjakan.value.filter(p => hasPendingDesain(p))
+);
+
+// Tab Produksi: semua pesanan proses_pengerjaan (belum siap kirim),
+// termasuk yang masih menunggu proses desain (akan tampil disabled dengan notif)
+const listProduksi = computed(() =>
+    listSedangDikerjakan.value
 );
 
 // Tab Pengantaran: Status proses_pengerjaan DAN SUDAH siap kirim (Semua item selesai)
@@ -83,7 +115,7 @@ const listPengantaran = computed(() =>
 
         <div class="px-4 py-8 mx-auto space-y-6 max-w-7xl sm:px-6 lg:px-8">
 
-            <!-- REVISI TAB BAR -->
+            <!-- TAB BAR -->
             <div class="flex gap-4 pb-px mb-2 overflow-x-auto border-b flex-nowrap border-base-300 sm:gap-6 custom-scrollbar">
                 <button
                     v-if="!isVendor"
@@ -102,17 +134,32 @@ const listPengantaran = computed(() =>
                 </button>
 
                 <button
-                    @click="activeTab = 'pengerjaan'"
+                    @click="activeTab = 'desain'"
                     :class="[
                         'pb-3 text-sm font-bold tracking-wide transition-colors border-b-2 whitespace-nowrap px-4 sm:px-0 shrink-0',
-                        activeTab === 'pengerjaan'
+                        activeTab === 'desain'
                             ? 'text-primary border-primary'
                             : 'text-base-content/50 border-transparent hover:text-base-content/80'
                     ]"
                 >
-                    Pengerjaan
-                    <span v-if="listPengerjaan.length > 0" class="px-2 py-0.5 ml-1.5 text-xs text-white bg-error rounded-full">
-                        {{ listPengerjaan.length }}
+                    Desain
+                    <span v-if="listDesain.length > 0" class="px-2 py-0.5 ml-1.5 text-xs text-white bg-error rounded-full">
+                        {{ listDesain.length }}
+                    </span>
+                </button>
+
+                <button
+                    @click="activeTab = 'produksi'"
+                    :class="[
+                        'pb-3 text-sm font-bold tracking-wide transition-colors border-b-2 whitespace-nowrap px-4 sm:px-0 shrink-0',
+                        activeTab === 'produksi'
+                            ? 'text-primary border-primary'
+                            : 'text-base-content/50 border-transparent hover:text-base-content/80'
+                    ]"
+                >
+                    Produksi
+                    <span v-if="listProduksi.length > 0" class="px-2 py-0.5 ml-1.5 text-xs text-white bg-error rounded-full">
+                        {{ listProduksi.length }}
                     </span>
                 </button>
 
@@ -144,8 +191,17 @@ const listPengantaran = computed(() =>
                 />
 
                 <TabPengerjaan
-                    v-if="isVendor || activeTab === 'pengerjaan'"
-                    :pesananList="listPengerjaan"
+                    v-if="activeTab === 'desain'"
+                    mode="desain"
+                    :pesananList="listDesain"
+                    :currentUser="currentUser"
+                    :currentVendorId="currentVendorId"
+                />
+
+                <TabPengerjaan
+                    v-if="activeTab === 'produksi'"
+                    mode="produksi"
+                    :pesananList="listProduksi"
                     :currentUser="currentUser"
                     :currentVendorId="currentVendorId"
                 />
@@ -162,12 +218,11 @@ const listPengantaran = computed(() =>
 </template>
 
 <style scoped>
-/* Opsional: Menyembunyikan scrollbar di tab saat mobile biar terlihat lebih rapi */
 .custom-scrollbar::-webkit-scrollbar {
     display: none;
 }
 .custom-scrollbar {
-    -ms-overflow-style: none;  /* IE and Edge */
-    scrollbar-width: none;  /* Firefox */
+    -ms-overflow-style: none;
+    scrollbar-width: none;
 }
 </style>

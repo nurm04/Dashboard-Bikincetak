@@ -61,7 +61,7 @@ const updatePembayaran = (event) => {
     if (sudahLunas.value) return;
 
     // Jika staf memilih opsi tambahan untuk input cicilan baru
-    if (value === 'tambah_cicilan') {
+    if (value === 'tambah_cicilan' || value === 'dibayar_sebagian' ) {
         formPembayaran.reset();
         formPembayaran.status_pembayaran = 'dibayar_sebagian';
         showBayarSebagianModal.value = true;
