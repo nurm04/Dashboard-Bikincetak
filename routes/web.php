@@ -136,9 +136,11 @@ Route::middleware('auth')->group(function () {
     Route::get('produksi', [ProduksiController::class, 'index'])->middleware('akses:produksi')->name('produksi.index');
     Route::post('produksi/item/{id_item_produksi}/selesai', [ProduksiController::class, 'selesaikanItemProduksi'])->middleware('akses:produksi,ubah')->name('produksi.selesaikan');
     Route::get('produksi/histori', [ProduksiController::class, 'histori'])->middleware('akses:produksi')->name('produksi.histori');
+    Route::post('produksi/respon-vendor/{id_item_produksi}', [ProduksiController::class, 'responVendorProduksi'])->middleware('akses:produksi')->name('produksi.responVendor');
 
     Route::middleware('block.vendor')->group(function () {
         Route::post('produksi/{id_pesan}/alokasi', [ProduksiController::class, 'alokasiProduksi'])->middleware('akses:produksi,ubah')->name('produksi.alokasi');
+        Route::post('produksi/jadwal/{id_item_produksi}/alokasi-ulang', [ProduksiController::class, 'alokasiUlangSchedule'])->middleware('akses:produksi')->name('produksi.alokasiUlang');
         Route::post('produksi/{id_pesan}/kirim', [ProduksiController::class, 'kirimPesanan'])->middleware('akses:produksi,ubah')->name('produksi.kirim');
         Route::put('/produksi/{id_pesan}/update-berat', [ProduksiController::class, 'updateBerat'])->middleware('akses:produksi,ubah')->name('produksi.update_berat');
         Route::post('/produksi/{id_pesan}/pengantaran', [ProduksiController::class, 'prosesPengantaran'])->middleware('akses:produksi,ubah')->name('produksi.pengantaran.proses');

@@ -16,6 +16,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 use Inertia\Inertia;
 
 class ProduksiController extends Controller
@@ -34,10 +35,15 @@ class ProduksiController extends Controller
         }
 
         $query = Pesan::query()
-            ->whereIn('status_operasional', ['menunggu_diproses', 'proses_pengerjaan'])
+            ->where(function ($q) {
+                $q->whereIn('status_operasional', ['menunggu_diproses', 'proses_pengerjaan'])
+                ->orWhereHas('pesananItem.pesananItemProduksi', function ($q2) {
+                    $q2->where('status_pengerjaan', 'menunggu');
+                });
+            })
             ->where(function ($q) {
                 $q->whereNotNull('waktu_deadline')
-                  ->orWhereIn('status_pembayaran', ['dibayar_sebagian', 'lunas']);
+                ->orWhereIn('status_pembayaran', ['dibayar_sebagian', 'lunas']);
             });
 
         if ($user->role === 'vendor') {
@@ -86,7 +92,11 @@ class ProduksiController extends Controller
         $request->validate([
             'alokasi' => 'required|array|min:1',
             'alokasi.*.id_pesanan_item' => 'required|exists:pesanan_item,id',
+            'alokasi.*.is_rejected' => 'nullable|boolean',
+            'alokasi.*.rejected_ids' => 'nullable|array',
+            'alokasi.*.rejected_ids.*' => 'integer',
             'alokasi.*.skema' => 'required|array|min:1',
+            'alokasi.*.skema.*.id_jadwal' => 'nullable|integer',
             'alokasi.*.skema.*.kategori_produksi' => 'required|in:digital,offset,indoor,outdoor,sablon,desain',
             'alokasi.*.skema.*.tipe_pengerjaan' => 'required|in:sendiri,vendor',
             'alokasi.*.skema.*.id_vendor' => 'nullable|required_if:alokasi.*.skema.*.tipe_pengerjaan,vendor|exists:vendor,id_vendor',
@@ -104,23 +114,47 @@ class ProduksiController extends Controller
 
             foreach ($request->alokasi as $itemAlokasi) {
                 $item = PesananItem::findOrFail($itemAlokasi['id_pesanan_item']);
+                $isPartialReallocation = !empty($itemAlokasi['is_rejected']) || !empty($itemAlokasi['rejected_ids']);
 
                 $totalQtyInput = collect($itemAlokasi['skema'])->sum('qty_dikerjakan');
-                if ($totalQtyInput != $item->jumlah) {
-                    throw new \Exception("Total alokasi Qty untuk produk {$item->nama_produk_snapshot} ({$totalQtyInput}) tidak sama dengan total order ({$item->jumlah}).");
+
+                if ($isPartialReallocation) {
+                    $rejectedQuery = PesananItemProduksi::where('id_pesanan_item', $item->id)
+                        ->where('status_pengerjaan', 'menunggu');
+
+                    if (!empty($itemAlokasi['rejected_ids'])) {
+                        $rejectedQuery->whereIn('id', $itemAlokasi['rejected_ids']);
+                    }
+
+                    $targetQty = (float) $rejectedQuery->sum('qty_dikerjakan');
+                    if ($targetQty <= 0) {
+                        $targetQty = (float) $item->jumlah;
+                    }
+
+                    if ($totalQtyInput != $targetQty) {
+                        throw new \Exception("Total alokasi ulang Qty untuk produk {$item->nama_produk_snapshot} ({$totalQtyInput}) tidak sama dengan Qty yang ditolak ({$targetQty}).");
+                    }
+
+                    $rejectedQuery->delete();
+                } else {
+                    if ($totalQtyInput != $item->jumlah) {
+                        throw new \Exception("Total alokasi Qty untuk produk {$item->nama_produk_snapshot} ({$totalQtyInput}) tidak sama dengan total order ({$item->jumlah}).");
+                    }
+
+                    PesananItemProduksi::where('id_pesanan_item', $item->id)->delete();
                 }
 
-                PesananItemProduksi::where('id_pesanan_item', $item->id)->delete();
-
                 foreach ($itemAlokasi['skema'] as $skema) {
+                    $isVendor = $skema['tipe_pengerjaan'] === 'vendor';
+
                     PesananItemProduksi::create([
                         'id_pesanan_item' => $item->id,
                         'kategori_produksi' => $skema['kategori_produksi'],
                         'tipe_pengerjaan' => $skema['tipe_pengerjaan'],
-                        'id_vendor' => $skema['tipe_pengerjaan'] === 'vendor' ? $skema['id_vendor'] : null,
-                        'id_staf_pelaksana' => $skema['tipe_pengerjaan'] === 'sendiri' ? $skema['id_staf_pelaksana'] : null,
+                        'id_vendor' => $isVendor ? $skema['id_vendor'] : null,
+                        'id_staf_pelaksana' => !$isVendor ? $skema['id_staf_pelaksana'] : null,
                         'qty_dikerjakan' => $skema['qty_dikerjakan'],
-                        'status_pengerjaan' => 'menunggu',
+                        'status_pengerjaan' => $isVendor ? 'menunggu' : 'sedang_diproses',
                         'instruksi_pengerjaan' => $skema['instruksi_pengerjaan'] ?? null,
                         'deskripsi_pengerjaan' => null
                     ]);
@@ -152,51 +186,145 @@ class ProduksiController extends Controller
         }
     }
 
-    public function updateItemSpec(Request $request, $id_item)
+    public function alokasiUlangSchedule(Request $request, $id_item_produksi)
     {
-        $item = PesananItem::findOrFail($id_item);
+        $user = auth()->user()->load('staf', 'vendor');
+        $isAdmin = $user->role === 'staf' && optional($user->staf)->id_role_staf === 'ROLE-STAF-ADMIN';
 
-        $validated = $request->validate([
-            'catatan' => ['nullable', 'string'],
-            'existing_files' => ['nullable', 'array'],
-            'existing_files.*' => ['string'],
-            'new_files' => ['nullable', 'array'],
-            'new_files.*' => ['file', 'max:204800'],
+        if (!$isAdmin) {
+            return back()->with('error', 'Akses ditolak! Fitur alokasi ulang hanya tersedia untuk Admin.');
+        }
+
+        $request->validate([
+            'kategori_produksi' => 'required|in:digital,offset,indoor,outdoor,sablon,desain',
+            'tipe_pengerjaan' => 'required|in:sendiri,vendor',
+            'id_vendor' => 'nullable|required_if:tipe_pengerjaan,vendor|exists:vendor,id_vendor',
+            'id_staf_pelaksana' => 'nullable|required_if:tipe_pengerjaan,sendiri|exists:staf,id_staf',
+            'qty_dikerjakan' => 'required|numeric|min:1',
+            'instruksi_pengerjaan' => 'nullable|string',
         ]);
 
-        // Ambil daftar file lama sebelum di-update untuk menghapus file yang dihapus user
-        $oldFilesRaw = $item->file_desain ?? [];
-        if (is_string($oldFilesRaw)) {
-            $oldFilesRaw = json_decode($oldFilesRaw, true) ?? [];
+        $schedule = PesananItemProduksi::with('pesananItem')->findOrFail($id_item_produksi);
+        $item = $schedule->pesananItem;
+        $id_pesan = $item->id_pesan;
+
+        try {
+            DB::beginTransaction();
+
+            $dataLama = PesanService::getSnapshotPesanan($id_pesan);
+
+            $isVendor = $request->tipe_pengerjaan === 'vendor';
+            $stafId = !$isVendor
+                ? ($request->id_staf_pelaksana ?? ($user->staf->id_staf ?? null))
+                : null;
+
+            // Jika status sebelumnya 'selesai' dan dipindah/dialokasikan ulang, kembalikan ke aktif sesuai tipe
+            $statusBaru = $isVendor ? 'menunggu' : 'sedang_diproses';
+
+            $schedule->update([
+                'kategori_produksi' => $request->kategori_produksi,
+                'tipe_pengerjaan' => $request->tipe_pengerjaan,
+                'id_vendor' => $isVendor ? $request->id_vendor : null,
+                'id_staf_pelaksana' => $stafId,
+                'qty_dikerjakan' => $request->qty_dikerjakan,
+                'instruksi_pengerjaan' => $request->instruksi_pengerjaan,
+                'status_pengerjaan' => $statusBaru,
+                'deskripsi_pengerjaan' => null,
+                'total_tagihan_vendor' => null,
+                'file_nota' => null,
+            ]);
+
+            $dataBaru = PesanService::getSnapshotPesanan($id_pesan);
+            $pelaksanaLabel = $isVendor
+                ? 'Vendor #' . $request->id_vendor
+                : 'In-House';
+
+            PesanService::catatLog(
+                $id_pesan,
+                'alokasi_ulang_pekerjaan',
+                "Admin melakukan alokasi ulang tugas '{$request->kategori_produksi}' ({$request->qty_dikerjakan} qty) untuk item '{$item->nama_produk_snapshot}' ke {$pelaksanaLabel}",
+                $dataLama,
+                $dataBaru
+            );
+
+            DB::commit();
+            return back()->with('success', 'Alokasi ulang tugas berhasil disimpan.');
+        } catch (\Exception $e) {
+            DB::rollBack();
+            Log::error('Gagal Alokasi Ulang Schedule: ' . $e->getMessage());
+            return back()->with('error', 'Gagal memproses alokasi ulang: ' . $e->getMessage());
         }
-        $oldFiles = is_array($oldFilesRaw) ? $oldFilesRaw : [];
+    }
 
-        $keptFiles = $validated['existing_files'] ?? [];
-
-        // Hapus file lama dari storage jika tidak lagi ada di keptFiles
-        $removedFiles = array_diff($oldFiles, $keptFiles);
-        foreach ($removedFiles as $removedPath) {
-            if (is_string($removedPath) && $removedPath !== '' && !str_starts_with($removedPath, 'http')) {
-                $cleanPath = preg_replace('#^storage/#', '', ltrim($removedPath, '/'));
-                Storage::disk('public')->delete($cleanPath);
-            }
-        }
-
-        $uploadedPaths = [];
-        if ($request->hasFile('new_files')) {
-            foreach ($request->file('new_files') as $file) {
-                $uploadedPaths[] = $file->store('desain-pesanan', 'public');
-            }
-        }
-
-        $finalFiles = array_values(array_unique(array_merge($keptFiles, $uploadedPaths)));
-
-        $item->update([
-            'file_desain' => $finalFiles,
-            'catatan' => $validated['catatan'] ?? null,
+    /**
+     * Konfirmasi Vendor: Terima atau Tolak Tugas Produksi/Desain
+     */
+    public function responVendorProduksi(Request $request, $id_item_produksi)
+    {
+        $request->validate([
+            'aksi' => 'required|in:terima,tolak',
+            'alasan_tolak' => 'nullable|string|max:500',
         ]);
 
-        return back();
+        $schedule = PesananItemProduksi::with('pesananItem.pesan', 'vendor')
+            ->findOrFail($id_item_produksi);
+
+        $user = auth()->user()->load('vendor');
+        $vendorId = $user->vendor ? $user->vendor->id_vendor : null;
+
+        if (
+            $schedule->tipe_pengerjaan !== 'vendor' ||
+            (!$vendorId && $user->role === 'vendor') ||
+            ($user->role === 'vendor' && $vendorId !== $schedule->id_vendor)
+        ) {
+            return back()->with('error', 'Akses ditolak! Tugas ini bukan milik vendor Anda.');
+        }
+
+        try {
+            DB::beginTransaction();
+
+            $item = $schedule->pesananItem;
+            $id_pesan = $item->id_pesan;
+            $dataLama = PesanService::getSnapshotPesanan($id_pesan);
+            $namaVendor = $schedule->vendor->nama_vendor ?? 'Vendor';
+
+            if ($request->aksi === 'terima') {
+                $schedule->update([
+                    'status_pengerjaan' => 'sedang_diproses',
+                ]);
+
+                $pesanLog = "Vendor '{$namaVendor}' menerima tugas {$schedule->kategori_produksi} untuk item '{$item->nama_produk_snapshot}'";
+                $flashMsg = 'Tugas diterima dan status diubah menjadi Sedang Diproses.';
+            } else {
+                $alasan = trim((string) $request->input('alasan_tolak', ''));
+                $catatanTolak = "[DITOLAK VENDOR: {$namaVendor}]" . ($alasan !== '' ? " Alasan: {$alasan}" : '');
+
+                $schedule->update([
+                    'status_pengerjaan' => 'menunggu',
+                    'id_vendor' => null,
+                    'deskripsi_pengerjaan' => $catatanTolak,
+                ]);
+
+                $pesanLog = "Vendor '{$namaVendor}' menolak tugas {$schedule->kategori_produksi} untuk item '{$item->nama_produk_snapshot}' dan dikembalikan ke Alokasi";
+                $flashMsg = 'Tugas ditolak dan dikembalikan ke Tab Alokasi untuk dialokasikan ulang.';
+            }
+
+            $dataBaru = PesanService::getSnapshotPesanan($id_pesan);
+            PesanService::catatLog(
+                $id_pesan,
+                $request->aksi === 'terima' ? 'vendor_terima_tugas' : 'vendor_tolak_tugas',
+                $pesanLog,
+                $dataLama,
+                $dataBaru
+            );
+
+            DB::commit();
+            return back()->with('success', $flashMsg);
+        } catch (\Exception $e) {
+            DB::rollBack();
+            Log::error('Gagal merespon tugas vendor: ' . $e->getMessage());
+            return back()->with('error', 'Gagal memproses respon vendor: ' . $e->getMessage());
+        }
     }
 
     /**
@@ -208,14 +336,18 @@ class ProduksiController extends Controller
             'deskripsi_pengerjaan' => 'nullable|string',
             'total_tagihan_vendor' => 'nullable|numeric|min:0',
             'file_nota' => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:2048',
-            'hasil_desain' => 'nullable|file|mimes:pdf,cdr,ai,psd,jpg,jpeg,png,zip,rar|max:10240'
+            'hasil_desain' => 'nullable|file|max:204800',
+            'tipe_file_desain' => 'nullable|in:upload,link,email,wa',
+            'file_desain_upload' => 'nullable|file|max:204800',
+            'link_file_desain' => 'nullable|string|max:1000',
+            'keterangan_file_desain' => 'nullable|string|max:500',
         ]);
 
         $schedule = PesananItemProduksi::with('pesananItem.pesananItemFinishing.skuFinishing')->findOrFail($id_item_produksi);
 
         $user = auth()->user()->load('staf', 'vendor');
         $isAdmin = in_array($user->role, ['admin', 'administrator']) ||
-                   ($user->staf && in_array($user->staf->role, ['admin', 'administrator']));
+                ($user->staf && in_array($user->staf->role, ['admin', 'administrator']));
         $isInternal = $isAdmin || $user->role === 'staf' || $user->staf !== null;
         $vendorId = $user->vendor ? $user->vendor->id_vendor : null;
 
@@ -238,7 +370,6 @@ class ProduksiController extends Controller
             $dataLama = PesanService::getSnapshotPesanan($id_pesan);
 
             if ($schedule->tipe_pengerjaan === 'sendiri' && $schedule->status_pengerjaan !== 'selesai' && $item->id_sku !== 'PRD-0001-SKU-001') {
-
                 $atributStr = $item->atribut_custom_snapshot;
                 $atribut = is_string($atributStr) ? json_decode($atributStr, true) : $atributStr;
 
@@ -270,8 +401,7 @@ class ProduksiController extends Controller
                 if (is_array($atribut) && isset($atribut['Jumlah Halaman'])) {
                     $hal = max(1, (int) $atribut['Jumlah Halaman']);
                     $pengaliBahanUtama = ceil($hal / $sisi);
-                }
-                elseif (is_array($atribut) && isset($atribut['Panjang']) && isset($atribut['Lebar'])) {
+                } elseif (is_array($atribut) && isset($atribut['Panjang']) && isset($atribut['Lebar'])) {
                     $panjang = (float) str_replace(',', '.', $atribut['Panjang']);
                     $lebar = (float) str_replace(',', '.', $atribut['Lebar']);
                     $pengaliBahanUtama = $panjang * $lebar;
@@ -315,7 +445,7 @@ class ProduksiController extends Controller
             $pathHasil = $schedule->hasil_desain;
             if ($request->hasFile('hasil_desain')) {
                 $file = $request->file('hasil_desain');
-                $filename = "HASIL-" . time() . "-" . uniqid() . "." . $file->getClientOriginalExtension();
+                $filename = "HASIL-" . time() . "-" . uniqid() . "-" . $file->getClientOriginalName();
                 $pathHasil = $file->storeAs('hasil_desain_produksi', $filename, 'public');
             }
 
@@ -324,8 +454,48 @@ class ProduksiController extends Controller
                 'deskripsi_pengerjaan' => $request->deskripsi_pengerjaan,
                 'total_tagihan_vendor' => $schedule->tipe_pengerjaan === 'vendor' ? $request->total_tagihan_vendor : null,
                 'file_nota' => $pathNota,
-                'hasil_desain' => $pathHasil
+                'hasil_desain' => $pathHasil,
             ]);
+
+            // Update file_desain pada PesananItem jika kategori tugas adalah 'desain'
+            if ($item && strtolower((string) $schedule->kategori_produksi) === 'desain') {
+                $tipeFileDesain = $request->input('tipe_file_desain');
+                $fileDesainData = null;
+
+                if ($request->hasFile('file_desain_upload')) {
+                    $file = $request->file('file_desain_upload');
+                    if (is_array($file)) {
+                        $file = $file[0];
+                    }
+                    $originalName = $file->getClientOriginalName();
+                    $folder = "desain_pesanan/{$id_pesan}-" . Str::random(6);
+                    $path = $file->storeAs($folder, $originalName, 'public');
+                    $fileDesainData = ['tipe' => 'upload', 'nilai' => $path];
+                } elseif ($tipeFileDesain === 'link') {
+                    $fileDesainData = [
+                        'tipe' => 'link',
+                        'nilai' => trim((string) $request->input('link_file_desain', '')),
+                    ];
+                } elseif ($tipeFileDesain === 'email') {
+                    $ket = trim((string) $request->input('keterangan_file_desain', ''));
+                    $fileDesainData = [
+                        'tipe' => 'email',
+                        'nilai' => $ket !== '' ? $ket : 'Dikirim / diterima melalui Email.',
+                    ];
+                } elseif ($tipeFileDesain === 'wa') {
+                    $ket = trim((string) $request->input('keterangan_file_desain', ''));
+                    $fileDesainData = [
+                        'tipe' => 'wa',
+                        'nilai' => $ket !== '' ? $ket : 'Dikirim / diterima melalui WhatsApp.',
+                    ];
+                }
+
+                if ($fileDesainData !== null) {
+                    $item->update([
+                        'file_desain' => $fileDesainData,
+                    ]);
+                }
+            }
 
             $dataBaru = PesanService::getSnapshotPesanan($id_pesan);
 
@@ -342,12 +512,137 @@ class ProduksiController extends Controller
 
             DB::commit();
             return back()->with('success', 'Progress item produksi berhasil diperbarui.');
-
         } catch (\Exception $e) {
             DB::rollBack();
             Log::error('Gagal menyelesaikan item produksi: ' . $e->getMessage());
             return back()->with('error', 'Gagal memproses data: ' . $e->getMessage());
         }
+    }
+
+    public function updateItemSpec(Request $request, $id_item)
+    {
+        $item = PesananItem::findOrFail($id_item);
+
+        $validated = $request->validate([
+            'catatan' => ['nullable', 'string'],
+            'tipe_file_desain' => ['nullable', 'in:upload,link,email,wa'],
+            'link_file_desain' => ['nullable', 'string', 'max:1000'],
+            'keterangan_file_desain' => ['nullable', 'string', 'max:500'],
+            'existing_files' => ['nullable', 'array'],
+            'existing_files.*' => ['string'],
+            'new_files' => ['nullable', 'array'],
+            'new_files.*' => ['file', 'max:204800'],
+        ]);
+
+        $oldRaw = $item->file_desain;
+        if (is_string($oldRaw)) {
+            $decoded = json_decode($oldRaw, true);
+            $oldRaw = json_last_error() === JSON_ERROR_NONE ? $decoded : $oldRaw;
+        }
+
+        $oldFiles = [];
+        if (is_array($oldRaw)) {
+            if (array_is_list($oldRaw)) {
+                $oldFiles = array_values(array_filter($oldRaw, fn($v) => is_string($v) && $v !== ''));
+            } elseif (($oldRaw['tipe'] ?? null) === 'upload' && !empty($oldRaw['nilai'])) {
+                $oldFiles = [(string) $oldRaw['nilai']];
+            }
+        }
+
+        $tipeMode = $validated['tipe_file_desain'] ?? null;
+
+        // Jika memakai salah satu dari 4 cara (upload, link, email, wa)
+        if (in_array($tipeMode, ['upload', 'link', 'email', 'wa'], true)) {
+            if ($tipeMode === 'upload') {
+                $keptFiles = $validated['existing_files'] ?? [];
+                $removedFiles = array_diff($oldFiles, $keptFiles);
+                foreach ($removedFiles as $removedPath) {
+                    if (is_string($removedPath) && $removedPath !== '' && !str_starts_with($removedPath, 'http')) {
+                        $cleanPath = preg_replace('#^storage/#', '', ltrim($removedPath, '/'));
+                        Storage::disk('public')->delete($cleanPath);
+                    }
+                }
+
+                $uploadedPaths = [];
+                if ($request->hasFile('new_files')) {
+                    foreach ($request->file('new_files') as $file) {
+                        $originalName = $file->getClientOriginalName();
+                        $folder = "desain_pesanan/{$item->id_pesan}-" . Str::random(6);
+                        $uploadedPaths[] = $file->storeAs($folder, $originalName, 'public');
+                    }
+                }
+
+                $finalFiles = array_values(array_unique(array_merge($keptFiles, $uploadedPaths)));
+                $item->update([
+                    'file_desain' => $finalFiles,
+                    'catatan' => $validated['catatan'] ?? null,
+                ]);
+
+                return back();
+            }
+
+            // Hapus file upload lama jika beralih ke link / email / wa
+            foreach ($oldFiles as $oldPath) {
+                if (!str_starts_with($oldPath, 'http')) {
+                    $cleanPath = preg_replace('#^storage/#', '', ltrim($oldPath, '/'));
+                    Storage::disk('public')->delete($cleanPath);
+                }
+            }
+
+            if ($tipeMode === 'link') {
+                $fileDesainPayload = [
+                    'tipe' => 'link',
+                    'nilai' => trim((string) ($validated['link_file_desain'] ?? '')),
+                ];
+            } elseif ($tipeMode === 'email') {
+                $ket = trim((string) ($validated['keterangan_file_desain'] ?? ''));
+                $fileDesainPayload = [
+                    'tipe' => 'email',
+                    'nilai' => $ket !== '' ? $ket : 'Dikirim / diterima melalui Email.',
+                ];
+            } else {
+                $ket = trim((string) ($validated['keterangan_file_desain'] ?? ''));
+                $fileDesainPayload = [
+                    'tipe' => 'wa',
+                    'nilai' => $ket !== '' ? $ket : 'Dikirim / diterima melalui WhatsApp.',
+                ];
+            }
+
+            $item->update([
+                'file_desain' => $fileDesainPayload,
+                'catatan' => $validated['catatan'] ?? null,
+            ]);
+
+            return back();
+        }
+
+        // Default multi-file upload (kompatibel dengan form edit spesifikasi/catatan)
+        $keptFiles = $validated['existing_files'] ?? [];
+        $removedFiles = array_diff($oldFiles, $keptFiles);
+        foreach ($removedFiles as $removedPath) {
+            if (is_string($removedPath) && $removedPath !== '' && !str_starts_with($removedPath, 'http')) {
+                $cleanPath = preg_replace('#^storage/#', '', ltrim($removedPath, '/'));
+                Storage::disk('public')->delete($cleanPath);
+            }
+        }
+
+        $uploadedPaths = [];
+        if ($request->hasFile('new_files')) {
+            foreach ($request->file('new_files') as $file) {
+                $originalName = $file->getClientOriginalName();
+                $folder = "desain_pesanan/{$item->id_pesan}-" . Str::random(6);
+                $uploadedPaths[] = $file->storeAs($folder, $originalName, 'public');
+            }
+        }
+
+        $finalFiles = array_values(array_unique(array_merge($keptFiles, $uploadedPaths)));
+
+        $item->update([
+            'file_desain' => $finalFiles,
+            'catatan' => $validated['catatan'] ?? null,
+        ]);
+
+        return back();
     }
 
     public function updateBerat(Request $request, $id_pesan)

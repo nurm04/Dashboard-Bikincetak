@@ -22,39 +22,75 @@ const props = defineProps({
 
 const activeTab = ref(isVendor.value ? 'desain' : 'alokasi');
 
+const isVendorSchedule = (prod) => {
+    if (!isVendor.value) return true;
+    return prod?.tipe_pengerjaan === 'vendor' && String(prod?.id_vendor) === String(props.currentVendorId);
+};
+
+// Bentuk ulang pesanan khusus vendor agar hanya memuat item & jadwal tugas vendor tersebut
+const scopedPesananProduksi = computed(() => {
+    const rawList = props.pesananProduksi || [];
+    if (!isVendor.value) return rawList;
+
+    return rawList
+        .map(pesanan => {
+            const scopedItems = (pesanan.pesanan_item || [])
+                .map(item => {
+                    const vendorSchedules = (item.pesanan_item_produksi || []).filter(isVendorSchedule);
+                    if (vendorSchedules.length === 0) return null;
+                    return {
+                        ...item,
+                        pesanan_item_produksi: vendorSchedules,
+                    };
+                })
+                .filter(Boolean);
+
+            if (scopedItems.length === 0) return null;
+
+            return {
+                ...pesanan,
+                pesanan_item: scopedItems,
+            };
+        })
+        .filter(Boolean);
+});
+
 // Cek apakah pesanan masih memiliki jadwal kategori 'desain' yang belum selesai
 const hasPendingDesain = (pesanan) => {
     if (!pesanan?.pesanan_item) return false;
     return pesanan.pesanan_item.some(item =>
         item.pesanan_item_produksi?.some(prod =>
+            isVendorSchedule(prod) &&
+            !isRejectedOrUnallocatedSchedule(prod) &&
             prod.kategori_produksi?.toLowerCase() === 'desain' &&
             prod.status_pengerjaan !== 'selesai'
         )
     );
 };
 
-// Cek apakah pesanan memiliki jadwal kategori 'desain' (baik sudah selesai maupun belum)
-const hasAnyDesain = (pesanan) => {
-    if (!pesanan?.pesanan_item) return false;
-    return pesanan.pesanan_item.some(item =>
+const hasWaitingVendorSchedule = (pesanan) => {
+    return pesanan?.pesanan_item?.some(item =>
         item.pesanan_item_produksi?.some(prod =>
-            prod.kategori_produksi?.toLowerCase() === 'desain'
+            isVendorSchedule(prod) &&
+            !isRejectedOrUnallocatedSchedule(prod) &&
+            prod.status_pengerjaan === 'menunggu'
         )
     );
 };
 
-// Logic untuk mengecek apakah semua item sudah selesai
+// Logic untuk mengecek apakah semua item/tugas yang tampil sudah selesai
 const isReadyToShip = (pesanan) => {
     if (!pesanan.pesanan_item || pesanan.pesanan_item.length === 0) return false;
     let hasSchedule = false;
     let allCompleted = true;
 
     pesanan.pesanan_item.forEach(item => {
-        if (!item.pesanan_item_produksi || item.pesanan_item_produksi.length === 0) {
+        const schedules = (item.pesanan_item_produksi || []).filter(isVendorSchedule);
+        if (schedules.length === 0) {
             allCompleted = false;
         } else {
             hasSchedule = true;
-            item.pesanan_item_produksi.forEach(sch => {
+            schedules.forEach(sch => {
                 if (sch.status_pengerjaan !== 'selesai') allCompleted = false;
             });
         }
@@ -63,14 +99,50 @@ const isReadyToShip = (pesanan) => {
     return hasSchedule && allCompleted;
 };
 
-// Filter Data Berdasarkan Status & Kesiapan
+// Jadwal yang dikembalikan ke Tab Alokasi (ditolak vendor atau vendornya kosong)
+const isRejectedOrUnallocatedSchedule = (prod) => {
+    if (!prod || prod.status_pengerjaan !== 'menunggu') return false;
+    return (
+        (typeof prod.deskripsi_pengerjaan === 'string' && prod.deskripsi_pengerjaan.startsWith('[DITOLAK VENDOR')) ||
+        (prod.tipe_pengerjaan === 'vendor' && !prod.id_vendor)
+    );
+};
+
+// Cek apakah ada jadwal yang perlu dialokasikan ulang oleh Staf
+const hasRejectedVendorSchedule = (pesanan) => {
+    return pesanan?.pesanan_item?.some(item =>
+        item.pesanan_item_produksi?.some(prod => isRejectedOrUnallocatedSchedule(prod))
+    );
+};
+
+// Cek apakah pesanan punya jadwal yang tidak ditolak (masih aktif di Tab Desain/Produksi)
+const hasNonRejectedSchedule = (pesanan) => {
+    return pesanan?.pesanan_item?.some(item =>
+        item.pesanan_item_produksi?.some(prod =>
+            isVendorSchedule(prod) && !isRejectedOrUnallocatedSchedule(prod)
+        )
+    );
+};
+
+// Tab Alokasi: pesanan menunggu_diproses atau punya jadwal yang ditolak vendor
 const listAlokasi = computed(() =>
-    props.pesananProduksi.filter(p => p.status_operasional === 'menunggu_diproses')
+    scopedPesananProduksi.value.filter(p => {
+        if (isVendor.value) {
+            return p.status_operasional === 'menunggu_diproses' || hasWaitingVendorSchedule(p);
+        }
+        return p.status_operasional === 'menunggu_diproses' || hasRejectedVendorSchedule(p);
+    })
 );
 
-// Pesanan yang sedang dalam tahap proses_pengerjaan dan belum siap kirim
+// Tab Desain & Produksi: pesanan proses_pengerjaan yang punya minimal 1 jadwal tidak ditolak
 const listSedangDikerjakan = computed(() =>
-    props.pesananProduksi.filter(p => p.status_operasional === 'proses_pengerjaan' && !isReadyToShip(p))
+    scopedPesananProduksi.value.filter(p => {
+        if (p.status_operasional !== 'proses_pengerjaan' || isReadyToShip(p)) return false;
+        if (isVendor.value) {
+            return !hasWaitingVendorSchedule(p);
+        }
+        return hasNonRejectedSchedule(p);
+    })
 );
 
 // Tab Desain: pesanan yang punya jadwal kategori 'desain' dan belum selesai
@@ -78,15 +150,27 @@ const listDesain = computed(() =>
     listSedangDikerjakan.value.filter(p => hasPendingDesain(p))
 );
 
-// Tab Produksi: semua pesanan proses_pengerjaan (belum siap kirim),
-// termasuk yang masih menunggu proses desain (akan tampil disabled dengan notif)
-const listProduksi = computed(() =>
-    listSedangDikerjakan.value
-);
+// Tab Produksi: semua pesanan proses_pengerjaan (belum siap kirim)
+const listProduksi = computed(() => {
+    if (!isVendor.value) {
+        return listSedangDikerjakan.value;
+    }
+
+    return scopedPesananProduksi.value.filter(pesanan =>
+        pesanan.status_operasional === 'proses_pengerjaan' &&
+        !isReadyToShip(pesanan) &&
+        pesanan.pesanan_item?.some(item =>
+            item.pesanan_item_produksi?.some(prod =>
+                isVendorSchedule(prod) &&
+                prod.kategori_produksi?.toLowerCase() !== 'desain'
+            )
+        )
+    );
+});
 
 // Tab Pengantaran: Status proses_pengerjaan DAN SUDAH siap kirim (Semua item selesai)
 const listPengantaran = computed(() =>
-    props.pesananProduksi.filter(p => p.status_operasional === 'proses_pengerjaan' && isReadyToShip(p))
+    scopedPesananProduksi.value.filter(p => p.status_operasional === 'proses_pengerjaan' && isReadyToShip(p))
 );
 </script>
 
@@ -194,6 +278,8 @@ const listPengantaran = computed(() =>
                     v-if="activeTab === 'desain'"
                     mode="desain"
                     :pesananList="listDesain"
+                    :vendors="vendors"
+                    :stafs="stafs"
                     :currentUser="currentUser"
                     :currentVendorId="currentVendorId"
                 />
@@ -202,6 +288,8 @@ const listPengantaran = computed(() =>
                     v-if="activeTab === 'produksi'"
                     mode="produksi"
                     :pesananList="listProduksi"
+                    :vendors="vendors"
+                    :stafs="stafs"
                     :currentUser="currentUser"
                     :currentVendorId="currentVendorId"
                 />
