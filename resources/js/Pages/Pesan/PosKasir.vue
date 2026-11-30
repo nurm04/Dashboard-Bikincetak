@@ -686,70 +686,81 @@ const resetFormDanKeranjang = async () => {
     form.reset();
 };
 
+const isSubmitting = ref(false);
+
 const submitCheckout = async () => {
-    if (cartItems.value.length === 0) return alertStore.show('Keranjang kosong!', 'error');
-    if (!form.id_customer) return alertStore.show('Pilih pelanggan dulu!', 'error');
-    if (form.ekspedisi_nama !== 'Ambil di Toko' && !form.ekspedisi_layanan) return alertStore.show('Layanan Ekspedisi wajib dipilih!', 'error');
+    try {
+        if (cartItems.value.length === 0) return alertStore.show('Keranjang kosong!', 'error');
+        if (!form.id_customer) return alertStore.show('Pilih pelanggan dulu!', 'error');
+        if (form.ekspedisi_nama !== 'Ambil di Toko' && !form.ekspedisi_layanan) return alertStore.show('Layanan Ekspedisi wajib dipilih!', 'error');
 
-    const formData = new FormData();
-    formData.append('id_customer', form.id_customer);
-    formData.append('id_alamat', form.id_alamat || 'Alamat Toko');
-    formData.append('status_pembayaran', form.status_pembayaran);
-    formData.append('nominal_bayar', totalDibayar.value);
-    formData.append('kode_voucher', form.kode_voucher || '');
-    formData.append('diskon_voucher_nominal', form.diskon_voucher_nominal || 0);
+        const formData = new FormData();
+        formData.append('id_customer', form.id_customer);
+        formData.append('id_alamat', form.id_alamat || 'Alamat Toko');
+        formData.append('status_pembayaran', form.status_pembayaran);
+        formData.append('nominal_bayar', totalDibayar.value);
+        formData.append('kode_voucher', form.kode_voucher || '');
+        formData.append('diskon_voucher_nominal', form.diskon_voucher_nominal || 0);
 
-    const namaEkspedisiAsli = ekspedisiOptions.value.find(e => e.id === form.ekspedisi_nama)?.nama || form.ekspedisi_nama;
-    formData.append('ekspedisi_nama', isManualEkspedisi.value ? form.ekspedisi_nama : namaEkspedisiAsli.toUpperCase());
-    formData.append('ekspedisi_layanan', form.ekspedisi_nama === 'Ambil di Toko' ? 'Ambil Sendiri' : form.ekspedisi_layanan);
-    formData.append('harga_ongkir', form.ekspedisi_nama === 'Ambil di Toko' ? 0 : form.harga_ongkir);
+        const namaEkspedisiAsli = ekspedisiOptions.value.find(e => e.id === form.ekspedisi_nama)?.nama || form.ekspedisi_nama;
+        formData.append('ekspedisi_nama', isManualEkspedisi.value ? form.ekspedisi_nama : namaEkspedisiAsli.toUpperCase());
+        formData.append('ekspedisi_layanan', form.ekspedisi_nama === 'Ambil di Toko' ? 'Ambil Sendiri' : form.ekspedisi_layanan);
+        formData.append('harga_ongkir', form.ekspedisi_nama === 'Ambil di Toko' ? 0 : form.harga_ongkir);
 
-    for (let index = 0; index < cartItems.value.length; index++) {
-        const item = cartItems.value[index];
+        for (let index = 0; index < cartItems.value.length; index++) {
+            const item = cartItems.value[index];
 
-        formData.append(`items[${index}][id_sku]`, item.id_sku);
-        formData.append(`items[${index}][jumlah]`, Number(item.jumlah) || 1);
-        formData.append(`items[${index}][nama_produk_snapshot]`, item.nama_produk_snapshot);
+            formData.append(`items[${index}][id_sku]`, item.id_sku);
+            formData.append(`items[${index}][jumlah]`, Number(item.jumlah) || 1);
+            formData.append(`items[${index}][nama_produk_snapshot]`, item.nama_produk_snapshot);
 
-        formData.append(`items[${index}][harga_satuan_snapshot]`, Number(item.harga_satuan_snapshot) || 0);
+            formData.append(`items[${index}][harga_satuan_snapshot]`, Number(item.harga_satuan_snapshot) || 0);
 
-        formData.append(`items[${index}][estimasi_pengerjaan]`, item.estimasi_pengerjaan_snapshot || 'Reguler');
-        formData.append(`items[${index}][harga_pengerjaan_snapshot]`, Number(item.harga_pengerjaan_snapshot) || 0);
-        formData.append(`items[${index}][catatan]`, item.catatan || '');
-        formData.append(`items[${index}][tipe_file]`, item.tipe_file || 'upload');
-        formData.append(`items[${index}][link_file]`, item.link_file || '');
+            formData.append(`items[${index}][estimasi_pengerjaan]`, item.estimasi_pengerjaan_snapshot || 'Reguler');
+            formData.append(`items[${index}][harga_pengerjaan_snapshot]`, Number(item.harga_pengerjaan_snapshot) || 0);
+            formData.append(`items[${index}][catatan]`, item.catatan || '');
+            formData.append(`items[${index}][tipe_file]`, item.tipe_file || 'upload');
+            formData.append(`items[${index}][link_file]`, item.link_file || '');
 
-        const hargaDasarAwal = Number(item.harga_dasar_awal_snapshot) || Number(item.harga_satuan_snapshot) || 0;
-        formData.append(`items[${index}][harga_dasar_awal_snapshot]`, hargaDasarAwal);
-        formData.append(`items[${index}][total_diskon_snapshot]`, Number(item.total_diskon_snapshot) || 0);
+            const hargaDasarAwal = Number(item.harga_dasar_awal_snapshot) || Number(item.harga_satuan_snapshot) || 0;
+            formData.append(`items[${index}][harga_dasar_awal_snapshot]`, hargaDasarAwal);
+            formData.append(`items[${index}][total_diskon_snapshot]`, Number(item.total_diskon_snapshot) || 0);
 
-        formData.append(`items[${index}][rincian_diskon_snapshot]`, JSON.stringify(item.rincian_diskon_snapshot || []));
-        formData.append(`items[${index}][finishing]`, JSON.stringify(item.pesanan_item_finishing || []));
+            formData.append(`items[${index}][rincian_diskon_snapshot]`, JSON.stringify(item.rincian_diskon_snapshot || []));
+            formData.append(`items[${index}][finishing]`, JSON.stringify(item.pesanan_item_finishing || []));
 
-        if (item.atribut_custom_snapshot && Object.keys(item.atribut_custom_snapshot).length > 0) {
-            formData.append(`items[${index}][atribut_custom_snapshot]`, JSON.stringify(item.atribut_custom_snapshot));
-        }
+            if (item.atribut_custom_snapshot && Object.keys(item.atribut_custom_snapshot).length > 0) {
+                formData.append(`items[${index}][atribut_custom_snapshot]`, JSON.stringify(item.atribut_custom_snapshot));
+            }
 
-        if (item.tipe_file === 'upload') {
-            const filesToUpload = await getFilesFromDB(item.cart_id);
-            if (filesToUpload && filesToUpload.length > 0) {
-                filesToUpload.forEach(file => formData.append(`items[${index}][file_desain][]`, file));
+            if (item.tipe_file === 'upload') {
+                const filesToUpload = await getFilesFromDB(item.cart_id);
+                if (filesToUpload && filesToUpload.length > 0) {
+                    filesToUpload.forEach(file => formData.append(`items[${index}][file_desain][]`, file));
+                }
             }
         }
-    }
 
-    router.post(route('pesan.store'), formData, {
-        forceFormData: true,
-        onSuccess: () => {
-            alertStore.show('Pesanan Berhasil Dibuat!', 'success');
-            resetFormDanKeranjang();
-        },
-        onError: (errors) => {
-            console.error("Detail Error Validasi Laravel:", errors);
-            const firstError = Object.values(errors)[0];
-            alertStore.show(firstError || 'Gagal checkout, periksa form input!', 'error');
-        }
-    });
+        router.post(route('pesan.store'), formData, {
+            forceFormData: true,
+            onSuccess: () => {
+                alertStore.show('Pesanan Berhasil Dibuat!', 'success');
+                resetFormDanKeranjang();
+            },
+            onError: (errors) => {
+                console.error("Detail Error Validasi Laravel:", errors);
+                const firstError = Object.values(errors)[0];
+                alertStore.show(firstError || 'Gagal checkout, periksa form input!', 'error');
+            },
+            onFinish: () => {
+                isSubmitting.value = false;
+            }
+        });
+    } catch (err) {
+        console.error(err);
+        isSubmitting.value = false;
+        alertStore.show('Terjadi kesalahan saat memproses pesanan!', 'error');
+    }
 };
 </script>
 
@@ -920,9 +931,9 @@ const submitCheckout = async () => {
                             variant="primary"
                             class="w-full text-sm font-black tracking-widest uppercase shadow-xl h-14 rounded-2xl shadow-primary/20"
                             @click="submitCheckout"
-                            :disabled="form.processing || cartItems.length === 0"
+                            :disabled="form.processing || isSubmitting || cartItems.length === 0"
                         >
-                            <span v-if="form.processing" class="loading loading-spinner loading-md"></span>
+                            <span v-if="form.processing || isSubmitting" class="loading loading-spinner loading-md"></span>
                             <span v-else>Proses & Buat Pesanan</span>
                         </CustomButton>
                     </div>
