@@ -39,7 +39,12 @@ const isAdminUser = computed(() => {
 const isDesainTab = computed(() => props.mode === 'desain');
 const isVendorUser = computed(() => props.currentUser?.role === 'vendor');
 
-const headers = ['ID Pesanan', 'Customer', 'Deadline', 'Status', 'Aksi'];
+const headers = computed(() => {
+    const baseHeaders = ['ID Pesanan', 'Customer', 'Deadline', 'Status', 'Aksi'];
+    return isVendorUser.value
+        ? baseHeaders.filter((header) => header !== 'Customer')
+        : baseHeaders;
+});
 const headersProses = ['Kategori', 'Pelaksana', 'Instruksi / Keterangan', 'Qty', 'Status', 'Aksi'];
 
 // State untuk Sub-Tab Kategori
@@ -605,7 +610,7 @@ const submitUpdate = () => {
                 </td>
 
                 <!-- 2. Customer -->
-                <td class="px-4 py-4 whitespace-nowrap">
+                <td v-if="!isVendorUser" class="px-4 py-4 whitespace-nowrap">
                     <div class="font-bold text-base-content">{{ pesanan.customer?.user?.name || 'Walk-in / Umum' }}</div>
                     <div class="text-[10px] text-base-content/50">{{ pesanan.customer?.id_customer || '-' }}</div>
                 </td>
