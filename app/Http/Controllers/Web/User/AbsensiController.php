@@ -5,11 +5,12 @@ namespace App\Http\Controllers\Web\User;
 use App\Http\Controllers\Controller;
 use App\Models\Absensi;
 use App\Models\Staf;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
-use Inertia\Inertia;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
-use Carbon\Carbon;
+use Inertia\Inertia;
 
 class AbsensiController extends Controller
 {
@@ -66,7 +67,7 @@ class AbsensiController extends Controller
         $bulan = $request->input('bulan', Carbon::now()->format('m'));
         $tahun = $request->input('tahun', Carbon::now()->format('Y'));
 
-        $absensis = Absensi::with(['staf.user', 'staf.roleStaf'])
+        $rawAbsensis = Absensi::with(['staf.user', 'staf.roleStaf'])
             ->whereMonth('tanggal', $bulan)
             ->whereYear('tanggal', $tahun)
             ->when($search, function ($query, $search) {
@@ -75,10 +76,60 @@ class AbsensiController extends Controller
                 });
             })
             ->orderBy('tanggal', 'desc')
-            ->orderBy('tipe_absen', 'desc')
             ->orderBy('id_staf', 'asc')
-            ->paginate(15)
-            ->withQueryString();
+            ->orderBy('id', 'asc')
+            ->get();
+
+        // Gabungkan per tanggal + id_staf menjadi 1 data tampilan
+        $grouped = $rawAbsensis
+            ->groupBy(fn ($item) => $item->tanggal . '|' . $item->id_staf)
+            ->map(function ($rows) {
+                $reguler = $rows->first(fn ($r) => strtolower((string) $r->tipe_absen) === 'reguler');
+                $lembur = $rows->first(fn ($r) => strtolower((string) $r->tipe_absen) === 'lembur');
+                $utama = $reguler ?? $lembur ?? $rows->first();
+
+                return [
+                    'id' => $utama->id,
+                    'id_lembur' => $lembur?->id,
+                    'tanggal' => $utama->tanggal,
+                    'id_staf' => $utama->id_staf,
+                    'staf' => $utama->staf,
+                    'status' => $reguler?->status ?? $utama->status,
+                    'keterangan' => $lembur?->keterangan ?? $utama->keterangan,
+
+                    // Data Jam Kerja (Reguler)
+                    'jam_masuk' => $reguler?->jam_masuk,
+                    'foto_masuk' => $reguler?->foto_masuk,
+                    'jam_keluar' => $reguler?->jam_keluar,
+                    'foto_keluar' => $reguler?->foto_keluar,
+
+                    // Data Jam Lembur (Lembur)
+                    'jam_lembur_masuk' => $lembur?->jam_masuk,
+                    'foto_lembur_masuk' => $lembur?->foto_masuk,
+                    'jam_lembur_keluar' => $lembur?->jam_keluar,
+                    'foto_lembur_keluar' => $lembur?->foto_keluar,
+
+                    // Koordinat GPS
+                    'lat_masuk' => $reguler?->lat_masuk ?? $lembur?->lat_masuk,
+                    'long_masuk' => $reguler?->long_masuk ?? $lembur?->long_masuk,
+                ];
+            })
+            ->values();
+
+        $perPage = 15;
+        $currentPage = LengthAwarePaginator::resolveCurrentPage();
+        $paginatedItems = $grouped->slice(($currentPage - 1) * $perPage, $perPage)->values();
+
+        $absensis = new LengthAwarePaginator(
+            $paginatedItems,
+            $grouped->count(),
+            $perPage,
+            $currentPage,
+            [
+                'path' => LengthAwarePaginator::resolveCurrentPath(),
+                'query' => $request->query(),
+            ]
+        );
 
         return Inertia::render('Staf/Absensi/Rekap', [
             'absensis' => $absensis,

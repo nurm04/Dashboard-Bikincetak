@@ -178,27 +178,27 @@ const closePhotoModal = () => {
                                     <div class="flex items-center gap-2 mb-1">
                                         <button
                                             type="button"
-                                            @click="absen.tipe_absen === 'Reguler' && absen.foto_masuk ? openPhotoModal(absen.foto_masuk, 'Selfie Masuk (Reguler)') : null"
-                                            :disabled="absen.tipe_absen !== 'Reguler' || !absen.foto_masuk"
+                                            @click="absen.foto_masuk ? openPhotoModal(absen.foto_masuk, 'Selfie Masuk (Reguler)') : null"
+                                            :disabled="!absen.foto_masuk"
                                             class="text-[10px] font-bold px-1.5 py-0.5 rounded transition-all"
-                                            :class="(absen.tipe_absen === 'Reguler' && absen.foto_masuk) ? 'bg-success/20 text-success hover:bg-success hover:text-white cursor-pointer shadow-sm' : 'bg-success/10 text-success/50 cursor-not-allowed'"
+                                            :class="absen.foto_masuk ? 'bg-success/20 text-success hover:bg-success hover:text-white cursor-pointer shadow-sm' : 'bg-success/10 text-success/50 cursor-not-allowed'"
                                             title="Lihat Foto"
                                         >IN</button>
                                         <span class="font-bold text-base-content/80">
-                                            {{ absen.tipe_absen === 'Reguler' ? (absen.jam_masuk || '-') : '-' }}
+                                            {{ absen.jam_masuk || '-' }}
                                         </span>
                                     </div>
                                     <div class="flex items-center gap-2">
                                         <button
                                             type="button"
-                                            @click="absen.tipe_absen === 'Reguler' && absen.foto_keluar ? openPhotoModal(absen.foto_keluar, 'Selfie Keluar (Reguler)') : null"
-                                            :disabled="absen.tipe_absen !== 'Reguler' || !absen.foto_keluar"
+                                            @click="absen.foto_keluar ? openPhotoModal(absen.foto_keluar, 'Selfie Keluar (Reguler)') : null"
+                                            :disabled="!absen.foto_keluar"
                                             class="text-[10px] font-bold px-1.5 py-0.5 rounded transition-all"
-                                            :class="(absen.tipe_absen === 'Reguler' && absen.foto_keluar) ? 'bg-error/20 text-error hover:bg-error hover:text-white cursor-pointer shadow-sm' : 'bg-error/10 text-error/50 cursor-not-allowed'"
+                                            :class="absen.foto_keluar ? 'bg-error/20 text-error hover:bg-error hover:text-white cursor-pointer shadow-sm' : 'bg-error/10 text-error/50 cursor-not-allowed'"
                                             title="Lihat Foto"
                                         >OUT</button>
                                         <span class="font-bold text-base-content/80">
-                                            {{ absen.tipe_absen === 'Reguler' ? (absen.jam_keluar || '-') : '-' }}
+                                            {{ absen.jam_keluar || '-' }}
                                         </span>
                                     </div>
                                 </div>
@@ -210,27 +210,27 @@ const closePhotoModal = () => {
                                     <div class="flex items-center gap-2 mb-1">
                                         <button
                                             type="button"
-                                            @click="absen.tipe_absen === 'Lembur' && absen.foto_masuk ? openPhotoModal(absen.foto_masuk, 'Selfie Masuk (Lembur)') : null"
-                                            :disabled="absen.tipe_absen !== 'Lembur' || !absen.foto_masuk"
+                                            @click="absen.foto_lembur_masuk ? openPhotoModal(absen.foto_lembur_masuk, 'Selfie Masuk (Lembur)') : null"
+                                            :disabled="!absen.foto_lembur_masuk"
                                             class="text-[10px] font-bold px-1.5 py-0.5 rounded transition-all"
-                                            :class="(absen.tipe_absen === 'Lembur' && absen.foto_masuk) ? 'bg-info/20 text-info hover:bg-info hover:text-white cursor-pointer shadow-sm' : 'bg-info/10 text-info/50 cursor-not-allowed'"
+                                            :class="absen.foto_lembur_masuk ? 'bg-info/20 text-info hover:bg-info hover:text-white cursor-pointer shadow-sm' : 'bg-info/10 text-info/50 cursor-not-allowed'"
                                             title="Lihat Foto"
                                         >IN</button>
                                         <span class="font-bold text-base-content/80">
-                                            {{ absen.tipe_absen === 'Lembur' ? (absen.jam_masuk || '-') : '-' }}
+                                            {{ absen.jam_lembur_masuk || '-' }}
                                         </span>
                                     </div>
                                     <div class="flex items-center gap-2">
                                         <button
                                             type="button"
-                                            @click="absen.tipe_absen === 'Lembur' && absen.foto_keluar ? openPhotoModal(absen.foto_keluar, 'Selfie Keluar (Lembur)') : null"
-                                            :disabled="absen.tipe_absen !== 'Lembur' || !absen.foto_keluar"
+                                            @click="absen.foto_lembur_keluar ? openPhotoModal(absen.foto_lembur_keluar, 'Selfie Keluar (Lembur)') : null"
+                                            :disabled="!absen.foto_lembur_keluar"
                                             class="text-[10px] font-bold px-1.5 py-0.5 rounded transition-all"
-                                            :class="(absen.tipe_absen === 'Lembur' && absen.foto_keluar) ? 'bg-warning/20 text-warning hover:bg-warning hover:text-white cursor-pointer shadow-sm' : 'bg-warning/10 text-warning/50 cursor-not-allowed'"
+                                            :class="absen.foto_lembur_keluar ? 'bg-warning/20 text-warning hover:bg-warning hover:text-white cursor-pointer shadow-sm' : 'bg-warning/10 text-warning/50 cursor-not-allowed'"
                                             title="Lihat Foto"
                                         >OUT</button>
                                         <span class="font-bold text-base-content/80">
-                                            {{ absen.tipe_absen === 'Lembur' ? (absen.jam_keluar || '-') : '-' }}
+                                            {{ absen.jam_lembur_keluar || '-' }}
                                         </span>
                                     </div>
                                 </div>
@@ -286,15 +286,15 @@ const closePhotoModal = () => {
 
         <!-- Modal Lihat Foto -->
         <dialog class="modal modal-bottom sm:modal-middle backdrop-blur-sm" :class="{ 'modal-open': isModalOpen }">
-            <div class="modal-box relative">
+            <div class="relative modal-box">
                 <!-- Tombol Close Modal -->
-                <button @click="closePhotoModal" class="btn btn-sm btn-circle btn-ghost absolute right-2 top-2">
+                <button @click="closePhotoModal" class="absolute btn btn-sm btn-circle btn-ghost right-2 top-2">
                     <X class="w-5 h-5"/>
                 </button>
-                <h3 class="font-bold text-lg mb-4">{{ modalTitle }}</h3>
-                <div class="w-full flex items-center justify-center p-2 bg-base-200 rounded-xl min-h-75">
+                <h3 class="mb-4 text-lg font-bold">{{ modalTitle }}</h3>
+                <div class="flex items-center justify-center w-full p-2 bg-base-200 rounded-xl min-h-75">
                     <img v-if="modalPhotoUrl" :src="modalPhotoUrl" class="w-full max-h-[60vh] object-contain rounded-lg shadow-sm" alt="Foto Absen" />
-                    <span v-else class="text-sm font-semibold opacity-50 italic">Gambar tidak ditemukan</span>
+                    <span v-else class="text-sm italic font-semibold opacity-50">Gambar tidak ditemukan</span>
                 </div>
                 <div class="modal-action">
                     <button class="btn btn-primary" @click="closePhotoModal">Tutup</button>
