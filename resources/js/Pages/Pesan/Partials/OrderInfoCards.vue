@@ -54,7 +54,7 @@ const formPembayaran = useForm({ status_pembayaran: '', nominal_bayar: null });
 const showBayarSebagianModal = ref(false);
 
 const sudahAdaPembayaran = computed(() => (props.total_dibayar ?? 0) > 0);
-const sudahLunas = computed(() => (props.total_dibayar ?? 0) >= (props.total_tagihan ?? 0));
+const sudahLunas = computed(() => props.pesanan?.status_pembayaran === 'lunas');
 
 const updatePembayaran = (event) => {
     const value = event.target.value;
@@ -218,7 +218,6 @@ const fetchOngkir = async () => {
     formAlamat.harga_ongkir = 0;
 
     try {
-        // Format item agar sesuai dengan requirement payload API
         const itemsPayload = props.pesanan.pesanan_item.map(item => ({
             id_sku: item.id_sku,
             jumlah: item.jumlah,
@@ -235,9 +234,23 @@ const fetchOngkir = async () => {
         let costs = [];
 
         if (data?.data && Array.isArray(data.data)) {
-            costs = data.data.map(i => ({ id: i.service, nama: `${i.service} (${i.etd || '-'} Hari) - Rp ${formatRupiah(i.cost)}`, cost: i.cost }));
+            costs = data.data.map(i => {
+                const rawCost = Number(i.cost ?? i.value ?? 0);
+                return {
+                    id: i.service,
+                    nama: `${i.service} (${i.etd || '-'} Hari) - ${formatRupiah(rawCost)}`,
+                    cost: rawCost
+                };
+            });
         } else if (data?.rajaongkir?.results?.[0]?.costs) {
-            costs = data.rajaongkir.results[0].costs.map(s => ({ id: s.service, nama: `${s.service} (${s.cost[0]?.etd || '-'} Hari) - Rp ${formatRupiah(s.cost[0]?.value)}`, cost: s.cost[0]?.value }));
+            costs = data.rajaongkir.results[0].costs.map(s => {
+                const rawCost = Number(s.cost?.[0]?.value ?? 0);
+                return {
+                    id: s.service,
+                    nama: `${s.service} (${s.cost?.[0]?.etd || '-'} Hari) - ${formatRupiah(rawCost)}`,
+                    cost: rawCost
+                };
+            });
         }
 
         if (costs.length > 0) {
@@ -287,7 +300,14 @@ watch(() => formAlamat.ekspedisi_layanan, (newLayanan) => {
 });
 
 const submitAlamat = () => {
-    if (formAlamat.ekspedisi_nama !== 'Ambil di Toko' && !formAlamat.ekspedisi_layanan) {
+    if (!formAlamat.id_alamat) {
+        alertStore.show('Pilih alamat tujuan terlebih dahulu!', 'error');
+        return;
+    }
+
+    const isAmbilDiToko = formAlamat.ekspedisi_nama === 'Ambil di Toko';
+
+    if (!isAmbilDiToko && !formAlamat.ekspedisi_layanan) {
         alertStore.show('Pilih Layanan Pengiriman terlebih dahulu!', 'error');
         return;
     }
@@ -295,7 +315,6 @@ const submitAlamat = () => {
     let finalEkspedisiNama = formAlamat.ekspedisi_nama;
 
     if (!isManualEkspedisi.value) {
-        // PERBAIKAN: tambahkan .value saat memanggil fungsi find di computed property
         const found = ekspedisiOptions.value.find(e => e.id === formAlamat.ekspedisi_nama);
         const namaEkspedisiAsli = found ? found.nama : formAlamat.ekspedisi_nama;
         finalEkspedisiNama = namaEkspedisiAsli.toUpperCase();
@@ -304,15 +323,19 @@ const submitAlamat = () => {
     const payload = {
         id_alamat: formAlamat.id_alamat,
         ekspedisi_nama: finalEkspedisiNama,
-        ekspedisi_layanan: formAlamat.ekspedisi_nama === 'Ambil di Toko' ? 'Ambil Sendiri' : formAlamat.ekspedisi_layanan,
-        harga_ongkir: formAlamat.ekspedisi_nama === 'Ambil di Toko' ? 0 : formAlamat.harga_ongkir,
+        ekspedisi_layanan: isAmbilDiToko ? 'Ambil Sendiri' : formAlamat.ekspedisi_layanan,
+        harga_ongkir: isAmbilDiToko ? 0 : Number(formAlamat.harga_ongkir ?? 0),
     };
 
     formAlamat.transform(() => payload).put(route('pesan.updateAlamat', props.pesanan.id_pesan), {
         preserveScroll: true,
         onSuccess: () => {
-            modalAlamat.value.close();
+            closeModelAlamat();
             alertStore.show('Alamat & Pengiriman berhasil diubah!', 'success');
+        },
+        onError: (errors) => {
+            const firstError = Object.values(errors)[0];
+            alertStore.show(firstError || 'Gagal menyimpan perubahan alamat & pengiriman.', 'error');
         }
     });
 };
@@ -572,7 +595,7 @@ const statusPembayaranClass = (status) => {
                                         <span class="absolute text-xs font-black left-4 text-base-content/50">Rp</span>
                                         <input
                                             type="number"
-                                            v-model="formAlamat.harga_ongkir"
+                                            v-model.number="formAlamat.harga_ongkir"
                                             class="w-full h-12 pl-10 pr-4 text-sm font-black transition-all border outline-none bg-base-100 rounded-xl border-base-300 focus:border-primary focus:ring-1 focus:ring-primary/50"
                                             placeholder="0"
                                             :readonly="!isManualEkspedisi"

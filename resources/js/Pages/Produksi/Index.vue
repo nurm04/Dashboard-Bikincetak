@@ -1,8 +1,9 @@
 <script setup>
-import { ref, computed } from 'vue';
-import { Head, usePage } from '@inertiajs/vue3';
+import { ref, computed, watch } from 'vue';
+import { Head, usePage, router } from '@inertiajs/vue3';
 import StafLayout from '@/Layouts/StafLayout.vue';
 import CustomButton from '@/Components/Form/CustomButton.vue';
+import CustomInputSearch from '@/Components/Form/CustomInputSearch.vue';
 
 // Import Komponen Tab
 import TabMenungguAlokasi from './Partials/TabMenungguAlokasi.vue';
@@ -18,7 +19,33 @@ const props = defineProps({
     vendors: Array,
     stafs: Array,
     currentVendorId: String,
+    kurirRajaOngkir: { type: Object, default: () => ({}) },
+    kurirLainnya: { type: Object, default: () => ({}) },
+    filters: { type: Object, default: () => ({}) },
 });
+
+const debounce = (fn, delay) => {
+    let timeoutId;
+    return (...args) => {
+        clearTimeout(timeoutId);
+        timeoutId = setTimeout(() => fn(...args), delay);
+    };
+};
+
+const search = ref(props.filters?.search || '');
+
+watch(
+    search,
+    debounce((newSearch) => {
+        router.get(route('produksi.index'), {
+            search: newSearch,
+        }, {
+            preserveState: true,
+            preserveScroll: true,
+            replace: true,
+        });
+    }, 300)
+);
 
 const activeTab = ref(isVendor.value ? 'desain' : 'alokasi');
 
@@ -199,6 +226,15 @@ const listPengantaran = computed(() =>
 
         <div class="px-4 py-8 mx-auto space-y-6 max-w-7xl sm:px-6 lg:px-8">
 
+            <!-- FITUR PENCARIAN -->
+            <div v-if="!isVendor" class="flex items-center justify-start w-full mb-2">
+                <CustomInputSearch
+                    v-model="search"
+                    class="w-full sm:w-80"
+                    placeholder="Cari ID / Nama / Produk..."
+                />
+            </div>
+
             <!-- TAB BAR -->
             <div class="flex gap-4 pb-px mb-2 overflow-x-auto border-b flex-nowrap border-base-300 sm:gap-6 custom-scrollbar">
                 <button
@@ -298,6 +334,8 @@ const listPengantaran = computed(() =>
                     v-if="!isVendor && activeTab === 'pengantaran'"
                     :pesananList="listPengantaran"
                     :currentUser="currentUser"
+                    :kurirRajaOngkir="kurirRajaOngkir"
+                    :kurirLainnya="kurirLainnya"
                 />
             </div>
 

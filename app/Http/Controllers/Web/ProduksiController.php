@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\BahanBaku;
 use App\Models\BukuBesar;
 use App\Models\Komposisi;
+use App\Models\PengaturanWeb;
 use App\Models\Pesan;
 use App\Models\PesananItem;
 use App\Models\PesananItemProduksi;
@@ -29,6 +30,7 @@ class ProduksiController extends Controller
     {
         $user = auth()->user();
         $vendorId = null;
+        $search = $request->query('search');
 
         if ($user->role === 'vendor') {
             $vendorId = Vendor::where('user_id', $user->id)->value('id_vendor');
@@ -46,6 +48,42 @@ class ProduksiController extends Controller
                 ->orWhereIn('status_pembayaran', ['dibayar_sebagian', 'lunas']);
             });
 
+        if (!empty($search)) {
+            $query->where(function ($q) use ($search) {
+                $q->where('id_pesan', 'like', "%{$search}%")
+                ->orWhere('kode_transaksi', 'like', "%{$search}%")
+                ->orWhere('kode_voucher', 'like', "%{$search}%")
+                ->orWhere('ekspedisi_nama', 'like', "%{$search}%")
+                ->orWhere('ekspedisi_layanan', 'like', "%{$search}%")
+                ->orWhere('nomor_resi', 'like', "%{$search}%")
+
+                ->orWhereHas('customer.user', function ($qUser) use ($search) {
+                    $qUser->where('name', 'like', "%{$search}%")
+                            ->orWhere('email', 'like', "%{$search}%");
+                })
+
+                ->orWhereHas('pesananItem', function ($qPesananItem) use ($search) {
+                    $qPesananItem->where('id_sku', 'like', "%{$search}%")
+                                ->orWhere('nama_produk_snapshot', 'like', "%{$search}%")
+                                ->orWhere('estimasi_pengerjaan_snapshot', 'like', "%{$search}%");
+                })
+
+                ->orWhereHas('pembayaran', function ($qPembayaran) use ($search) {
+                    $qPembayaran->where('metode_pembayaran', 'like', "%{$search}%");
+                })
+
+                ->orWhereHas('alamat', function ($qAlamat) use ($search) {
+                    $qAlamat->where('nama_penerima', 'like', "%{$search}%")
+                            ->orWhere('no_hp', 'like', "%{$search}%")
+                            ->orWhere('alamat_lengkap', 'like', "%{$search}%")
+                            ->orWhere('provinsi', 'like', "%{$search}%")
+                            ->orWhere('kota', 'like', "%{$search}%")
+                            ->orWhere('kecamatan', 'like', "%{$search}%")
+                            ->orWhere('kode_pos', 'like', "%{$search}%");
+                });
+            });
+        }
+
         if ($user->role === 'vendor') {
             $query->whereHas('pesananItem.pesananItemProduksi', function ($q) use ($vendorId) {
                 $q->where('id_vendor', $vendorId);
@@ -53,6 +91,7 @@ class ProduksiController extends Controller
 
             $query->with([
                 'customer.user',
+                'customer.alamat',
                 'pesananItem' => function ($q) use ($vendorId) {
                     $q->whereHas('pesananItemProduksi', function ($q2) use ($vendorId) {
                         $q2->where('id_vendor', $vendorId);
@@ -67,6 +106,7 @@ class ProduksiController extends Controller
         } else {
             $query->with([
                 'customer.user',
+                'customer.alamat',
                 'pesananItem.pesananItemProduksi.vendor',
                 'pesananItem.pesananItemFinishing'
             ]);
@@ -76,11 +116,26 @@ class ProduksiController extends Controller
         $vendors = Vendor::where('is_active', true)->get();
         $stafs = Staf::with('user')->get();
 
+        $kurirRajaOngkir = PengaturanWeb::where('grup', 'kurir_rajaongkir')
+            ->get()
+            ->mapWithKeys(function ($item) {
+                return [$item->kunci => json_decode($item->nilai, true)];
+            });
+
+        $kurirLainnya = PengaturanWeb::where('grup', 'kurir_lainnya')
+            ->get()
+            ->mapWithKeys(function ($item) {
+                return [$item->kunci => json_decode($item->nilai, true)];
+            });
+
         return Inertia::render('Produksi/Index', [
             'pesananProduksi' => $pesananProduksi,
             'vendors' => $vendors,
             'currentVendorId' => $vendorId,
             'stafs' => $stafs,
+            'kurirRajaOngkir' => $kurirRajaOngkir,
+            'kurirLainnya' => $kurirLainnya,
+            'filters' => $request->only(['search']),
         ]);
     }
 

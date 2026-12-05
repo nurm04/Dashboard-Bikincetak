@@ -572,31 +572,82 @@ class PesanController extends Controller
 
     public function updateAlamat(Request $request, $id_pesan)
     {
-        $request->validate([
+        $validated = $request->validate([
             'id_alamat' => 'required|exists:alamat,id_alamat',
             'ekspedisi_nama' => 'required|string',
             'ekspedisi_layanan' => 'required|string',
-            'harga_ongkir' => 'required|numeric'
+            'harga_ongkir' => 'required|numeric|min:0',
         ]);
 
         $pesanan = Pesan::findOrFail($id_pesan);
+        $statusTerlarang = [
+            'proses_pengantaran',
+            'selesai',
+            'batal',
+        ];
 
-        $this->cekBisaDiedit($pesanan);
+        if (in_array($pesanan->status_operasional, $statusTerlarang, true)) {
+            return back()->with(
+                'error',
+                'Alamat dan pengiriman tidak dapat diubah karena pesanan sudah masuk tahap pengantaran atau telah selesai.'
+            );
+        }
 
         DB::beginTransaction();
+
         try {
             $dataLama = PesanService::getSnapshotPesanan($id_pesan);
 
-            $pesanan->update([
-                'id_alamat' => $request->id_alamat,
-                'ekspedisi_nama' => strtoupper($request->ekspedisi_nama),
-                'ekspedisi_layanan' => $request->ekspedisi_layanan,
-                'harga_ongkir' => $request->harga_ongkir
+            // Normalisasi nama ekspedisi
+            $isAmbilDiToko = strtolower(trim($validated['ekspedisi_nama']))
+                === 'ambil di toko';
+
+            $ekspedisiNama = $isAmbilDiToko
+                ? 'Ambil di Toko'
+                : strtoupper(trim($validated['ekspedisi_nama']));
+
+            $ekspedisiLayanan = $isAmbilDiToko
+                ? 'Ambil Sendiri'
+                : $validated['ekspedisi_layanan'];
+
+            $hargaOngkir = $isAmbilDiToko
+                ? 0
+                : (float) $validated['harga_ongkir'];
+
+            // Update data pengiriman satu kali
+            DB::table('pesan')
+                ->where('id_pesan', $pesanan->id_pesan)
+                ->update([
+                    'id_alamat' => $validated['id_alamat'],
+                    'ekspedisi_nama' => $ekspedisiNama,
+                    'ekspedisi_layanan' => $ekspedisiLayanan,
+                    'harga_ongkir' => $hargaOngkir,
+                    'updated_at' => now(),
+                ]);
+
+            // Sinkronisasi total tagihan
+            $this->sinkronisasiKeuanganPesanan($pesanan->id_pesan);
+
+            // Ambil data terbaru setelah sinkronisasi
+            $pesananTerbaru = DB::table('pesan')
+                ->where('id_pesan', $pesanan->id_pesan)
+                ->first();
+
+            Log::info('HASIL UPDATE ALAMAT DAN PENGIRIMAN', [
+                'id_pesan' => $pesanan->id_pesan,
+                'payload' => $validated,
+                'hasil_database' => [
+                    'id_alamat' => $pesananTerbaru->id_alamat ?? null,
+                    'ekspedisi_nama' => $pesananTerbaru->ekspedisi_nama ?? null,
+                    'ekspedisi_layanan' => $pesananTerbaru->ekspedisi_layanan ?? null,
+                    'harga_ongkir' => $pesananTerbaru->harga_ongkir ?? null,
+                ],
             ]);
-            $this->sinkronisasiKeuanganPesanan($id_pesan);
-            $dataBaru = PesanService::getSnapshotPesanan($id_pesan);
+
+            $dataBaru = PesanService::getSnapshotPesanan($pesanan->id_pesan);
+
             PesanService::catatLog(
-                $id_pesan,
+                $pesanan->id_pesan,
                 'edit_pesanan',
                 'Staf mengubah Alamat dan/atau Ekspedisi Pengiriman',
                 $dataLama,
@@ -604,12 +655,28 @@ class PesanController extends Controller
             );
 
             DB::commit();
-            return back()->with('success', 'Alamat & Pengiriman berhasil diperbarui!');
 
-        } catch (\Exception $e) {
+            return back()->with(
+                'success',
+                'Alamat & Pengiriman berhasil diperbarui!'
+            );
+
+        } catch (\Throwable $e) {
+
             DB::rollBack();
-            Log::error('Gagal ganti alamat/ekspedisi pesanan: ' . $e->getMessage());
-            return back()->with('error', 'Gagal memperbarui alamat pengiriman.');
+
+            Log::error('Gagal update alamat dan pengiriman', [
+                'id_pesan' => $id_pesan,
+                'payload' => $request->all(),
+                'error' => $e->getMessage(),
+                'file' => $e->getFile(),
+                'line' => $e->getLine(),
+            ]);
+
+            return back()->with(
+                'error',
+                'Gagal memperbarui alamat pengiriman: ' . $e->getMessage()
+            );
         }
     }
 
