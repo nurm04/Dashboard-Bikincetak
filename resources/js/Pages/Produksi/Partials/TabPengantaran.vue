@@ -219,20 +219,41 @@ watch(() => formPengantaran.ekspedisi_layanan, (newLayanan) => {
 });
 
 const submitPengantaran = () => {
+    if (!selectedPengantaran.value?.id_pesan) {
+        return alertStore.show('ID Pesanan tidak ditemukan!', 'error');
+    }
+
     if (formPengantaran.ekspedisi_nama !== 'Ambil di Toko' && !formPengantaran.ekspedisi_layanan) {
         return alertStore.show('Pilih Layanan Pengiriman terlebih dahulu!', 'error');
     }
-    const namaEkspedisiAsli = ekspedisiOptions.find(e => e.id === formPengantaran.ekspedisi_nama)?.nama || formPengantaran.ekspedisi_nama;
-    const finalEkspedisiNama = isManualEkspedisi.value ? formPengantaran.ekspedisi_nama : namaEkspedisiAsli.toUpperCase();
 
-    formPengantaran.transform((data) => ({
-        ...data, ekspedisi_nama: finalEkspedisiNama,
-        ekspedisi_layanan: data.ekspedisi_nama === 'Ambil di Toko' ? 'Ambil Sendiri' : data.ekspedisi_layanan,
-        harga_ongkir: data.ekspedisi_nama === 'Ambil di Toko' ? 0 : data.harga_ongkir,
-        ekspedisi_estimasi: data.ekspedisi_nama === 'Ambil di Toko' ? '0' : data.ekspedisi_estimasi,
-    })).post(route('produksi.pengantaran.proses', selectedPengantaran.value.id_pesan), {
-        onSuccess: () => { closePengantaranModal(); alertStore.show('Pesanan masuk ke Histori!', 'success'); }
-    });
+    const namaEkspedisiAsli =
+        ekspedisiOptions.value.find(e => e.id === formPengantaran.ekspedisi_nama)?.nama
+        || formPengantaran.ekspedisi_nama;
+
+    const finalEkspedisiNama = isManualEkspedisi.value
+        ? formPengantaran.ekspedisi_nama
+        : namaEkspedisiAsli.toUpperCase();
+
+    formPengantaran
+        .transform((data) => ({
+            ...data,
+            ekspedisi_nama: finalEkspedisiNama,
+            ekspedisi_layanan: data.ekspedisi_nama === 'Ambil di Toko' ? 'Ambil Sendiri' : data.ekspedisi_layanan,
+            harga_ongkir: data.ekspedisi_nama === 'Ambil di Toko' ? 0 : Number(data.harga_ongkir ?? 0),
+            ekspedisi_estimasi: data.ekspedisi_nama === 'Ambil di Toko' ? '0' : (data.ekspedisi_estimasi ?? ''),
+        }))
+        .post(route('produksi.pengantaran.proses', selectedPengantaran.value.id_pesan), {
+            preserveScroll: true,
+            onSuccess: () => {
+                closePengantaranModal();
+                alertStore.show('Pesanan masuk ke Histori!', 'success');
+            },
+            onError: (errors) => {
+                const firstError = Object.values(errors)[0];
+                alertStore.show(firstError || 'Gagal memproses pengantaran.', 'error');
+            },
+        });
 };
 
 const handleProsesPengantaran = (pesanan) => {
@@ -404,7 +425,7 @@ const submitEditAlamat = () => {
         return;
     }
 
-    const namaEkspedisiAsli = ekspedisiOptions.value.find(e => e.id === formEditAlamat.ekspedisi_nama)?.nama || formEditAlamat.ekspedisi_nama;
+    const namaEkspedisiAsli = ekspedisiOptions.find(e => e.id === formPengantaran.ekspedisi_nama)?.nama || formPengantaran.ekspedisi_nama;
     const finalEkspedisiNama = isAmbilDiToko
         ? 'Ambil di Toko'
         : (isManualEditEkspedisi.value ? formEditAlamat.ekspedisi_nama : namaEkspedisiAsli.toUpperCase());
@@ -491,7 +512,7 @@ const submitEditAlamat = () => {
                             @click="openEditAlamatModal(pesanan); close()"
                             class="flex items-center w-full text-left whitespace-nowrap px-4 py-2.5 text-sm font-bold text-base-content hover:bg-base-200 transition-colors"
                         >
-                            <svg class="w-4 h-4 mr-3 shrink-0 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <svg class="w-4 h-4 mr-3 opacity-50 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
                             </svg>
@@ -546,7 +567,7 @@ const submitEditAlamat = () => {
                 <div class="p-4 sm:p-5 max-h-[70vh] overflow-y-auto custom-scrollbar space-y-6">
 
                     <!-- Info Ekspedisi (Bawaan Customer) -->
-                    <div class="p-4 border shadow-sm border-orange-100 bg-orange-50/50 rounded-xl">
+                    <div class="p-4 border border-orange-100 shadow-sm bg-orange-50/50 rounded-xl">
                         <div class="flex items-start gap-3">
                             <Truck class="w-5 h-5 mt-0.5 text-orange-500 shrink-0" />
                             <div>
@@ -580,7 +601,7 @@ const submitEditAlamat = () => {
                                         </div>
                                     </td>
                                     <td class="px-4 py-4 text-xs align-top text-base-content/70">
-                                        <p class="italic opacity-80 leading-tight">"{{ item.catatan ?? "Tidak ada Catatan" }}"</p>
+                                        <p class="italic leading-tight opacity-80">"{{ item.catatan ?? "Tidak ada Catatan" }}"</p>
                                     </td>
                                     <td class="px-4 py-4 text-lg font-black text-center align-top">{{ item.jumlah }}</td>
                                 </tr>
@@ -832,7 +853,7 @@ const submitEditAlamat = () => {
                                     </div>
                                 </label>
 
-                                <div v-if="daftarAlamatEdit.length === 0" class="p-6 text-center border border-dashed rounded-xl border-base-300 text-xs font-bold text-base-content/40">
+                                <div v-if="daftarAlamatEdit.length === 0" class="p-6 text-xs font-bold text-center border border-dashed rounded-xl border-base-300 text-base-content/40">
                                     Belum ada alamat terdaftar pada customer ini.
                                 </div>
                             </div>
