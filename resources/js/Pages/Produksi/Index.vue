@@ -155,18 +155,21 @@ const hasNonRejectedSchedule = (pesanan) => {
 const listAlokasi = computed(() =>
     scopedPesananProduksi.value.filter(p => {
         if (isVendor.value) {
-            return p.status_operasional === 'menunggu_diproses' || hasWaitingVendorSchedule(p);
+            return p.status_operasional === 'menunggu_diproses';
         }
         return p.status_operasional === 'menunggu_diproses' || hasRejectedVendorSchedule(p);
     })
 );
 
-// Tab Desain & Produksi: pesanan proses_pengerjaan yang punya minimal 1 jadwal tidak ditolak
 const listSedangDikerjakan = computed(() =>
     scopedPesananProduksi.value.filter(p => {
         if (p.status_operasional !== 'proses_pengerjaan' || isReadyToShip(p)) return false;
         if (isVendor.value) {
-            return !hasWaitingVendorSchedule(p);
+            return p.pesanan_item?.some(item =>
+                item.pesanan_item_produksi?.some(prod =>
+                    isVendorSchedule(prod) && !isRejectedOrUnallocatedSchedule(prod)
+                )
+            );
         }
         return hasNonRejectedSchedule(p);
     })
