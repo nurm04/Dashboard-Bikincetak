@@ -95,16 +95,6 @@ const hasPendingDesain = (pesanan) => {
     );
 };
 
-const hasWaitingVendorSchedule = (pesanan) => {
-    return pesanan?.pesanan_item?.some(item =>
-        item.pesanan_item_produksi?.some(prod =>
-            isVendorSchedule(prod) &&
-            !isRejectedOrUnallocatedSchedule(prod) &&
-            prod.status_pengerjaan === 'menunggu'
-        )
-    );
-};
-
 // Logic untuk mengecek apakah semua item/tugas yang tampil sudah selesai
 const isReadyToShip = (pesanan) => {
     if (!pesanan.pesanan_item || pesanan.pesanan_item.length === 0) return false;
