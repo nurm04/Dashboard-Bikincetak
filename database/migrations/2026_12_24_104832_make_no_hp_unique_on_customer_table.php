@@ -9,8 +9,11 @@ return new class extends Migration
 {
     public function up(): void
     {
-        // 1. Normalisasi format nomor HP (08xxx -> 628xxx, hapus non-digit)
-        $rows = DB::table('customer')->select('id_customer', 'user_id', 'no_hp', 'created_at')->orderBy('created_at')->get();
+        // 1. Normalisasi format nomor HP (08xxx / 8xxx -> 628xxx, hapus non-digit)
+        $rows = DB::table('customer')
+            ->select('id_customer', 'no_hp', 'created_at')
+            ->orderBy('created_at')
+            ->get();
 
         foreach ($rows as $row) {
             $clean = preg_replace('/[^0-9]/', '', (string) $row->no_hp);
@@ -27,42 +30,79 @@ return new class extends Migration
             }
         }
 
-        // 2. Tangani duplikat no_hp sebelum pasang UNIQUE index
-        // Simpan customer pertama (terlama) per no_hp, hapus duplikat customer
-        // (Jika user duplikat mau ikut dihapus, aktifkan blok opsional di bawah)
-        $duplicates = DB::table('customer')
+        // 2. Cek apakah masih ada duplikat no_hp (setelah dinormalisasi)
+        $hasDuplicates = DB::table('customer')
             ->select('no_hp')
+            ->whereNotNull('no_hp')
+            ->where('no_hp', '!=', '')
             ->groupBy('no_hp')
             ->havingRaw('COUNT(*) > 1')
-            ->pluck('no_hp');
+            ->exists();
 
-        foreach ($duplicates as $phone) {
-            $customers = DB::table('customer')
-                ->where('no_hp', $phone)
-                ->orderBy('created_at')
-                ->orderBy('id_customer')
-                ->get();
+        if ($hasDuplicates) {
+            // Jangan hapus data customer. Pasang index biasa agar query/lookup tetap cepat,
+            // lalu pasang UNIQUE setelah duplikat dirapikan di luar migration.
+            $hasIndex = DB::selectOne("
+                SELECT COUNT(1) AS cnt
+                FROM information_schema.statistics
+                WHERE table_schema = DATABASE()
+                  AND table_name = 'customer'
+                  AND index_name = 'customer_no_hp_index'
+            ");
 
-            $keep = $customers->first();
-            $removeIds = $customers->skip(1)->pluck('id_customer');
-            $removeUserIds = $customers->skip(1)->pluck('user_id');
+            if ((int) ($hasIndex->cnt ?? 0) === 0) {
+                Schema::table('customer', function (Blueprint $table) {
+                    $table->index('no_hp', 'customer_no_hp_index');
+                });
+            }
 
-            DB::table('customer')->whereIn('id_customer', $removeIds)->delete();
-
-            // Opsional: hapus juga akun users duplikat hasil testing OTP jika tidak punya transaksi
-            // DB::table('users')->whereIn('id', $removeUserIds)->where('id', '!=', $keep->user_id)->delete();
+            return;
         }
 
-        // 3. Pasang unique constraint pada kolom no_hp
-        Schema::table('customer', function (Blueprint $table) {
-            $table->unique('no_hp', 'customer_no_hp_unique');
-        });
+        // 3. Jika sudah tidak ada duplikat, pasang UNIQUE constraint
+        $hasUnique = DB::selectOne("
+            SELECT COUNT(1) AS cnt
+            FROM information_schema.statistics
+            WHERE table_schema = DATABASE()
+              AND table_name = 'customer'
+              AND index_name = 'customer_no_hp_unique'
+        ");
+
+        if ((int) ($hasUnique->cnt ?? 0) === 0) {
+            Schema::table('customer', function (Blueprint $table) {
+                $table->unique('no_hp', 'customer_no_hp_unique');
+            });
+        }
     }
 
     public function down(): void
     {
-        Schema::table('customer', function (Blueprint $table) {
-            $table->dropUnique('customer_no_hp_unique');
-        });
+        $hasUnique = DB::selectOne("
+            SELECT COUNT(1) AS cnt
+            FROM information_schema.statistics
+            WHERE table_schema = DATABASE()
+              AND table_name = 'customer'
+              AND index_name = 'customer_no_hp_unique'
+        ");
+
+        if ((int) ($hasUnique->cnt ?? 0) > 0) {
+            Schema::table('customer', function (Blueprint $table) {
+                $table->dropUnique('customer_no_hp_unique');
+            });
+        }
+
+        $hasIndex = DB::selectOne("
+            SELECT COUNT(1) AS cnt
+            FROM information_schema.statistics
+            WHERE table_schema = DATABASE()
+              AND table_name = 'customer'
+              AND index_name = 'customer_no_hp_index'
+        ");
+
+        if ((int) ($hasIndex->cnt ?? 0) > 0) {
+            Schema::table('customer', function (Blueprint $table) {
+                $table->dropIndex('customer_no_hp_index');
+            });
+        }
     }
 };
