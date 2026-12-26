@@ -4,8 +4,11 @@ use App\Http\Controllers\Api\AlamatController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\PaymentController;
 use App\Http\Controllers\Api\PengaturanWebController;
+use App\Http\Controllers\Api\PesanChatController;
 use App\Http\Controllers\Api\PesanController;
 use App\Http\Controllers\Api\ProdukController;
+use App\Http\Controllers\Api\RekomendasiChatController;
+use App\Http\Controllers\Api\RoomChatController;
 use App\Http\Controllers\Api\ShippingController;
 use App\Http\Controllers\Api\VoucherController;
 use Illuminate\Http\Request;
@@ -13,6 +16,9 @@ use Illuminate\Support\Facades\Route;
 
 Route::post('/login', [AuthController::class, 'login']);
 Route::post('/register', [AuthController::class, 'register']);
+Route::post('/auth/check-email', [AuthController::class, 'checkEmail']);
+Route::post('/auth/otp/request', [AuthController::class, 'requestOtp']);
+Route::post('/auth/otp/verify', [AuthController::class, 'verifyOtp']);
 Route::post('/forgot-password', [AuthController::class, 'sendResetLinkEmail']);
 Route::post('/reset-password', [AuthController::class, 'resetPassword']);
 
@@ -67,4 +73,22 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/shipping/cost', [ShippingController::class, 'cekOngkir']);
     Route::get('/vouchers', [VoucherController::class, 'index']);
     Route::get('/vouchers/{kode}', [VoucherController::class, 'cekVoucher']);
+
+    Route::prefix('live-chat')->group(function () {
+        Route::get('/room', [RoomChatController::class, 'show']);
+        Route::post('/room/baca-semua', [RoomChatController::class, 'bacaSemua']);
+
+        Route::get('/pesan', [PesanChatController::class, 'index']);
+        Route::post('/pesan', [PesanChatController::class, 'store']);
+        Route::patch('/pesan/{id_pesan_chat}', [PesanChatController::class, 'update']);
+        Route::delete('/pesan/{id_pesan_chat}', [PesanChatController::class, 'destroy']);
+        Route::post('/pesan/{id_pesan_chat}/bintang', [PesanChatController::class, 'toggleBintang']);
+        Route::patch('/pesan/{id_pesan_chat}/baca', [PesanChatController::class, 'tandaiDibaca']);
+        Route::get('/pesan-bintang', [PesanChatController::class, 'daftarBintang']);
+        Route::get('/lampiran/{id_lampiran}/download', [PesanChatController::class, 'downloadLampiran']);
+
+        Route::get('/rekomendasi/{id_rekomendasi}', [RekomendasiChatController::class, 'show']);
+        Route::patch('/rekomendasi/{id_rekomendasi}/respon', [RekomendasiChatController::class, 'respon']);
+        Route::post('/rekomendasi/{id_rekomendasi}/pesan', [RekomendasiChatController::class, 'terimaJadiPesanan']);
+    });
 });

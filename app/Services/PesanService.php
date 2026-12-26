@@ -3,20 +3,20 @@
 namespace App\Services;
 
 use App\Mail\CheckoutSuccessMail;
-use App\Models\Komposisi;
-use App\Models\PengaturanWeb;
 use App\Models\Pesan;
+use App\Models\Komposisi;
 use App\Models\PesananLog;
+use App\Models\PengaturanWeb;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 
 class PesanService
 {
     public static function generateId(): string
     {
-        $prefix = 'SO-' . date('ymd') . '-';
+        $prefix = 'BC-' . date('ym');
 
         $latest = Pesan::where('id_pesan','like',$prefix . '%')
             ->orderBy('id_pesan', 'desc')
@@ -24,7 +24,7 @@ class PesanService
 
         $number = $latest ? (int) substr($latest->id_pesan, -4) + 1 : 1;
 
-        return $prefix . str_pad($number,4,'0',STR_PAD_LEFT);
+        return $prefix . str_pad($number,3,'0',STR_PAD_LEFT);
     }
 
     public static function generateKodeTransaksi($length = 8)

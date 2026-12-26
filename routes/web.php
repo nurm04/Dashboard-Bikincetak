@@ -1,46 +1,49 @@
 <?php
 use App\Http\Controllers\Web\AkunController;
+use App\Http\Controllers\Web\ModulController;
+use App\Http\Controllers\Web\PesanController;
+use App\Http\Controllers\Web\ProfilController;
+use App\Http\Controllers\Web\VoucherController;
+use App\Http\Controllers\Web\HakAksesController;
+use App\Http\Controllers\Web\ProduksiController;
+use App\Http\Controllers\Web\ShippingController;
 use App\Http\Controllers\Web\BahanBakuController;
 use App\Http\Controllers\Web\BukuBesarController;
 use App\Http\Controllers\Web\DashboardController;
-use App\Http\Controllers\Web\FileManageController;
-use App\Http\Controllers\Web\GlobalSearchController;
-use App\Http\Controllers\Web\HakAksesController;
-use App\Http\Controllers\Web\ModulController;
-use App\Http\Controllers\Web\PembayaranController;
-use App\Http\Controllers\Web\PembelianBahanController;
 use App\Http\Controllers\Web\PenawaranController;
+use App\Http\Controllers\Web\FileManageController;
+use App\Http\Controllers\Web\PembayaranController;
+use App\Http\Controllers\Web\GlobalSearchController;
 use App\Http\Controllers\Web\PengaturanWebController;
-use App\Http\Controllers\Web\PesanController;
-use App\Http\Controllers\Web\Produk\DiskonCustomerController;
-use App\Http\Controllers\Web\Produk\FinishingController;
-use App\Http\Controllers\Web\Produk\HargaBertingkatController;
-use App\Http\Controllers\Web\Produk\KategoriController;
-use App\Http\Controllers\Web\Produk\KomposisiController;
-use App\Http\Controllers\Web\Produk\PilihanFinishingController;
-use App\Http\Controllers\Web\Produk\PilihanVarianController;
+use App\Http\Controllers\Web\TagihanVendorController;
+use App\Http\Controllers\Web\PembelianBahanController;
+use App\Http\Controllers\Web\User\StafController;
+use App\Http\Controllers\Web\User\AlamatController;
+use App\Http\Controllers\Web\User\VendorController;
+use App\Http\Controllers\Web\User\AbsensiController;
+use App\Http\Controllers\Web\User\CustomerController;
+use App\Http\Controllers\Web\User\RoleStafController;
+use App\Http\Controllers\Web\User\RoleCustomerController;
 use App\Http\Controllers\Web\Produk\ProdukController;
+use App\Http\Controllers\Web\Produk\VarianController;
+use App\Http\Controllers\Web\Produk\KategoriController;
+use App\Http\Controllers\Web\Produk\FinishingController;
+use App\Http\Controllers\Web\Produk\KomposisiController;
 use App\Http\Controllers\Web\Produk\ProdukSkuController;
 use App\Http\Controllers\Web\Produk\ProdukVarianController;
 use App\Http\Controllers\Web\Produk\SkuFinishingController;
-use App\Http\Controllers\Web\Produk\VarianController;
-use App\Http\Controllers\Web\ProduksiController;
-use App\Http\Controllers\Web\ProfilController;
-use App\Http\Controllers\Web\ShippingController;
-use App\Http\Controllers\Web\TagihanVendorController;
-use App\Http\Controllers\Web\User\AbsensiController;
-use App\Http\Controllers\Web\User\AlamatController;
-use App\Http\Controllers\Web\User\CustomerController;
-use App\Http\Controllers\Web\User\RoleCustomerController;
-use App\Http\Controllers\Web\User\RoleStafController;
-use App\Http\Controllers\Web\User\StafController;
-use App\Http\Controllers\Web\User\VendorController;
-use App\Http\Controllers\Web\VoucherController;
-use App\Models\PengaturanWeb;
-use Illuminate\Foundation\Application;
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\Web\Produk\PilihanVarianController;
+use App\Http\Controllers\Web\Produk\DiskonCustomerController;
+use App\Http\Controllers\Web\Produk\HargaBertingkatController;
+use App\Http\Controllers\Web\Produk\PilihanFinishingController;
+use App\Http\Controllers\Web\LiveChat\RoomChatController;
+use App\Http\Controllers\Web\LiveChat\PesanChatController;
+use App\Http\Controllers\Web\LiveChat\RekomendasiChatController;
 use Inertia\Inertia;
+use Illuminate\Http\Request;
+use App\Models\PengaturanWeb;
+use Illuminate\Support\Facades\Route;
+use Illuminate\Foundation\Application;
 
 Route::get('/', function () {
     $pengaturan = PengaturanWeb::all()->keyBy('kunci')->map(function ($item) {
@@ -270,6 +273,30 @@ Route::middleware('auth')->group(function () {
             Route::post('/halaman-statis', [PengaturanWebController::class, 'storeHalamanStatis'])->middleware('akses:tampilan-web,tambah')->name('halaman-statis.store');
             Route::put('/halaman-statis/{id}', [PengaturanWebController::class, 'updateHalamanStatis'])->middleware('akses:tampilan-web,ubah')->name('halaman-statis.update');
             Route::delete('/halaman-statis/{id}', [PengaturanWebController::class, 'destroyHalamanStatis'])->middleware('akses:tampilan-web,hapus')->name('halaman-statis.destroy');
+        });
+
+        Route::middleware('akses:live-chat')->prefix('live-chat')->name('livechat.')->group(function () {
+            Route::get('/', [RoomChatController::class, 'index'])->name('rooms.index');
+            Route::post('/rooms', [RoomChatController::class, 'store'])->middleware('akses:live-chat,tambah')->name('rooms.store');
+            Route::get('/rooms/{id_room}', [RoomChatController::class, 'show'])->name('rooms.show');
+            Route::post('/rooms/{id_room}/ambil', [RoomChatController::class, 'ambil'])->middleware('akses:live-chat,tambah')->name('rooms.ambil');
+            Route::post('/rooms/{id_room}/lepas', [RoomChatController::class, 'lepas'])->middleware('akses:live-chat,ubah')->name('rooms.lepas');
+            Route::post('/rooms/{id_room}/alihkan', [RoomChatController::class, 'alihkan'])->middleware('akses:live-chat,ubah')->name('rooms.alihkan');
+            Route::patch('/rooms/{id_room}/status', [RoomChatController::class, 'updateStatus'])->middleware('akses:live-chat,ubah')->name('rooms.status');
+            Route::get('/rooms/{id_room}/riwayat', [RoomChatController::class, 'riwayat'])->name('rooms.riwayat');
+
+            Route::post('/rooms/{id_room}/pesan', [PesanChatController::class, 'store'])->middleware('akses:live-chat,tambah')->name('pesan.store');
+            Route::patch('/rooms/{id_room}/pesan/{id_pesan_chat}/baca', [PesanChatController::class, 'tandaiDibaca'])->middleware('akses:live-chat,ubah')->name('pesan.baca');
+            Route::patch('/pesan/{id_pesan_chat}', [PesanChatController::class, 'update'])->middleware('akses:live-chat,ubah')->name('pesan.update');
+            Route::delete('/pesan/{id_pesan_chat}', [PesanChatController::class, 'destroy'])->middleware('akses:live-chat,hapus')->name('pesan.destroy');
+            Route::post('/pesan/{id_pesan_chat}/bintang', [PesanChatController::class, 'toggleBintang'])->middleware('akses:live-chat,tambah')->name('pesan.bintang');
+            Route::get('/pesan-bintang', [PesanChatController::class, 'daftarBintang'])->name('pesan.bintang.index');
+            Route::get('/lampiran/{id_lampiran}/download', [PesanChatController::class, 'downloadLampiran'])->name('lampiran.download');
+
+            Route::post('/rooms/{id_room}/rekomendasi', [RekomendasiChatController::class, 'store'])->middleware('akses:live-chat,tambah')->name('rekomendasi.store');
+            Route::patch('/rekomendasi/{id_rekomendasi}/respon', [RekomendasiChatController::class, 'updateRespon'])->middleware('akses:live-chat,ubah')->name('rekomendasi.respon');
+            Route::post('/rekomendasi/{id_rekomendasi}/convert-penawaran', [RekomendasiChatController::class, 'convertToPenawaran'])->middleware('akses:live-chat,tambah')->name('rekomendasi.convertPenawaran');
+            Route::post('/rekomendasi/{id_rekomendasi}/convert-so', [RekomendasiChatController::class, 'convertToSO'])->middleware('akses:live-chat,tambah')->name('rekomendasi.convertSO');
         });
     });
 
