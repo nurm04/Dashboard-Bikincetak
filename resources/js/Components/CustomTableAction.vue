@@ -10,8 +10,19 @@ const calculatePosition = () => {
     if (!actionRef.value) return;
 
     const rect = actionRef.value.getBoundingClientRect();
+    const padding = 8;
+    const dropdownWidth = dropdownRef.value?.offsetWidth || 208;
 
-    let leftPos = rect.right - 208;
+    // Default tetap lari ke kiri dari sisi kanan tombol
+    let leftPos = rect.right - dropdownWidth;
+
+    // Kalau kepotong tepi kiri layar, geser ke kanan (tetap di dalam viewport)
+    if (leftPos < padding) {
+        leftPos = Math.min(
+            Math.max(padding, rect.left),
+            window.innerWidth - dropdownWidth - padding
+        );
+    }
 
     const spaceBelow = window.innerHeight - rect.bottom;
     const spaceAbove = rect.top;

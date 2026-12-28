@@ -14,6 +14,10 @@ const page = usePage();
 
 const isVendor = computed(() => page.props.auth?.user?.role === 'vendor');
 const stafRole = computed(() => page.props.auth?.user?.staf?.id_role_staf);
+const isLiveChatPage = computed(() => {
+    const path = window.location.pathname || page.url || '';
+    return path.startsWith('/live-chat');
+});
 
 watch(() => page.props.flash, (flash) => {
     if (flash?.success) alertStore.show(flash.success, 'success');
@@ -21,6 +25,102 @@ watch(() => page.props.flash, (flash) => {
 }, { deep: true });
 
 const notifikasiBanyak = ref([]);
+const liveChatUnreadCount = ref(
+    Number(
+        page.props.liveChatUnreadCount ??
+        page.props.live_chat_unread_count ??
+        page.props.auth?.unread_live_chat_count ??
+        0
+    ) || 0
+);
+let liveChatPollInterval = null;
+let removeInertiaSuccessListener = null;
+
+const formattedLiveChatBadge = computed(() => {
+    if (liveChatUnreadCount.value <= 0) return '';
+    return liveChatUnreadCount.value > 99 ? '99+' : String(liveChatUnreadCount.value);
+});
+
+const liveChatHref = computed(() => {
+    try {
+        if (typeof route === 'function') {
+            return route('livechat.rooms.index');
+        }
+    } catch {
+        // fallback ke path statis
+    }
+    return '/live-chat';
+});
+
+const syncUnreadFromPage = () => {
+    const raw =
+        page.props.liveChatUnreadCount ??
+        page.props.live_chat_unread_count ??
+        page.props.auth?.unread_live_chat_count;
+
+    if (raw !== undefined && raw !== null) {
+        const next = Number(raw);
+        if (!Number.isNaN(next)) {
+            liveChatUnreadCount.value = Math.max(0, next);
+        }
+    }
+};
+
+const fetchLiveChatUnreadCount = async () => {
+    if (isVendor.value || document.hidden || !navigator.onLine) return;
+
+    try {
+        const res = await fetch('/api/live-chat/unread-count', {
+            headers: {
+                Accept: 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            credentials: 'include',
+        });
+        if (!res.ok) return;
+
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) return;
+
+        const data = await res.json();
+        const count =
+            data?.unread_count ??
+            data?.count ??
+            data?.data?.unread_count ??
+            data?.data?.count;
+
+        if (typeof count === 'number' && !Number.isNaN(count)) {
+            liveChatUnreadCount.value = Math.max(0, count);
+        }
+    } catch {
+        // abaikan error jaringan sesaat
+    }
+};
+
+const handleExternalUnreadUpdate = (e) => {
+    const detail = e?.detail;
+    if (typeof detail?.count === 'number' && !Number.isNaN(detail.count)) {
+        liveChatUnreadCount.value = Math.max(0, detail.count);
+    } else if (typeof detail?.delta === 'number' && !Number.isNaN(detail.delta)) {
+        liveChatUnreadCount.value = Math.max(0, liveChatUnreadCount.value + detail.delta);
+    }
+};
+
+const handleExternalUnreadRefresh = () => {
+    syncUnreadFromPage();
+    void fetchLiveChatUnreadCount();
+};
+
+watch(
+    () => [
+        page.props.liveChatUnreadCount,
+        page.props.live_chat_unread_count,
+        page.props.auth?.unread_live_chat_count,
+    ],
+    () => {
+        syncUnreadFromPage();
+    }
+);
 
 const soundKasir = new Audio('/sounds/notif kasir.mp3');
 const soundProduksi = new Audio('/sounds/notif produksi.mp3');
@@ -32,7 +132,7 @@ const isMobileSidebarOpen = ref(false);
 const isMobileSearchOpen = ref(false);
 
 const isKeyboardOpen = ref(false);
-let keyboardTimeout = null; // TAMBAHAN: Variabel untuk menampung timer delay
+let keyboardTimeout = null;
 
 const toggleSidebar = () => {
     isSidebarCollapsed.value = !isSidebarCollapsed.value;
@@ -72,7 +172,6 @@ const tambahNotifKeLayar = (kodePesanan, judul, pesan, tipe) => {
     router.reload({ preserveScroll: true, preserveState: true });
 };
 
-// REVISI: Fungsi deteksi fokus dengan penambahan clearTimeout
 const handleFocusIn = (e) => {
     if (window.innerWidth >= 1024) return;
 
@@ -80,16 +179,13 @@ const handleFocusIn = (e) => {
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
         const ignoreTypes = ['checkbox', 'radio', 'button', 'submit', 'file', 'color', 'hidden', 'range'];
         if (!ignoreTypes.includes(target.type)) {
-            // Hapus timer kalau pindah antar input agar NavBottom tidak berkedip muncul
             if (keyboardTimeout) clearTimeout(keyboardTimeout);
             isKeyboardOpen.value = true;
         }
     }
 };
 
-// REVISI: Fungsi kehilangan fokus dengan penundaan (delay) memunculkan NavBottom
 const handleFocusOut = () => {
-    // Delay 300ms adalah standar waktu animasi virtual keyboard Android & iOS turun
     keyboardTimeout = setTimeout(() => {
         isKeyboardOpen.value = false;
     }, 300);
@@ -102,10 +198,22 @@ onMounted(() => {
 
     window.addEventListener('focus', () => {
         document.title = originalTitle;
+        void fetchLiveChatUnreadCount();
     });
 
     window.addEventListener('focusin', handleFocusIn);
     window.addEventListener('focusout', handleFocusOut);
+    window.addEventListener('livechat:unread-updated', handleExternalUnreadUpdate);
+    window.addEventListener('livechat:unread-refresh', handleExternalUnreadRefresh);
+
+    removeInertiaSuccessListener = router.on('success', () => {
+        syncUnreadFromPage();
+    });
+
+    void fetchLiveChatUnreadCount();
+    liveChatPollInterval = setInterval(() => {
+        void fetchLiveChatUnreadCount();
+    }, 15000);
 
     requestFirebaseNotificationPermission();
 
@@ -113,13 +221,16 @@ onMounted(() => {
         try {
             while (true) {
                 const payload = await onMessageListener();
-                // console.log("Notif FCM masuk (Foreground):", payload);
 
                 const judul = payload.notification?.title || 'Notifikasi Baru';
                 const pesan = payload.notification?.body || '';
 
                 const tipe = payload.data?.tipe || 'pesanan';
                 const kode = payload.data?.kode || '';
+
+                if ((tipe === 'live_chat' || payload.data?.room_id) && !window.location.pathname.startsWith('/live-chat')) {
+                    liveChatUnreadCount.value += 1;
+                }
 
                 tambahNotifKeLayar(kode, judul, pesan, tipe);
             }
@@ -132,6 +243,7 @@ onMounted(() => {
     if (window.Echo) {
         window.Echo.leave('pesanan-channel');
         window.Echo.leave('produksi-channel');
+        window.Echo.leave('live-chat-channel');
 
         if (!isVendor.value) {
             if (['ROLE-STAF-ADMIN', 'ROLE-STAF-KASIR'].includes(stafRole.value)) {
@@ -149,6 +261,16 @@ onMounted(() => {
                         tambahNotifKeLayar(kodePesanan, 'Antrean Produksi!', 'Pesanan Lunas/DP, siap dikerjakan', 'produksi');
                     });
             }
+
+            window.Echo.channel('live-chat-channel')
+                .listen('.pesan.baru', () => {
+                    if (!window.location.pathname.startsWith('/live-chat')) {
+                        liveChatUnreadCount.value += 1;
+                    }
+                })
+                .listen('.pesan.dibaca', () => {
+                    void fetchLiveChatUnreadCount();
+                });
         }
     } else {
         console.error("Waduh, window.Echo belum aktif! Cek file bootstrap.js lu.");
@@ -159,11 +281,15 @@ onUnmounted(() => {
     if (window.Echo) {
         window.Echo.leave('pesanan-channel');
         window.Echo.leave('produksi-channel');
+        window.Echo.leave('live-chat-channel');
     }
-    // Hapus timer yang nyangkut dan listener untuk menghindari memory leak
+    if (liveChatPollInterval) clearInterval(liveChatPollInterval);
     if (keyboardTimeout) clearTimeout(keyboardTimeout);
     window.removeEventListener('focusin', handleFocusIn);
     window.removeEventListener('focusout', handleFocusOut);
+    window.removeEventListener('livechat:unread-updated', handleExternalUnreadUpdate);
+    window.removeEventListener('livechat:unread-refresh', handleExternalUnreadRefresh);
+    removeInertiaSuccessListener?.();
 });
 
 const globalSearchKey = ref(new URLSearchParams(window.location.search).get('key') || '');
@@ -185,8 +311,7 @@ const doGlobalSearch = () => {
             @closeMobile="isMobileSidebarOpen = false"
         />
 
-        <!-- REVISI: Bungkus NavBottom dan tambahkan class hidden saat isKeyboardOpen true -->
-        <div :class="{ 'hidden': isKeyboardOpen }">
+        <div :class="{ 'hidden': isKeyboardOpen || isLiveChatPage }">
             <NavBottom v-if="!isVendor" />
         </div>
 
@@ -198,7 +323,6 @@ const doGlobalSearch = () => {
                 :class="!isVendor ? (isSidebarCollapsed ? 'left-0 lg:left-20' : 'left-0 lg:left-64') : 'left-0'"
             >
                 <div class="flex items-center gap-3">
-                    <!-- Hamburger Desktop -->
                     <button v-if="!isVendor" @click="toggleSidebar" class="hidden lg:flex btn btn-ghost btn-sm btn-circle hover:bg-base-200 ring-1 ring-base-300/50">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-5 h-5">
                             <path v-if="!isSidebarCollapsed" stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5" />
@@ -206,7 +330,6 @@ const doGlobalSearch = () => {
                         </svg>
                     </button>
 
-                    <!-- Hamburger Mobile -->
                     <button v-if="!isVendor" @click="isMobileSidebarOpen = true" class="flex lg:hidden btn btn-ghost btn-sm btn-circle hover:bg-base-200 ring-1 ring-base-300/50">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-5 h-5">
                             <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5" />
@@ -219,7 +342,6 @@ const doGlobalSearch = () => {
                         </span>
                     </div>
 
-                    <!-- Pencarian Desktop -->
                     <div v-if="!isVendor" class="flex-1 hidden max-w-md ml-2 md:block">
                         <form @submit.prevent="doGlobalSearch">
                             <CustomInputSearch
@@ -231,12 +353,35 @@ const doGlobalSearch = () => {
                 </div>
 
                 <div class="flex items-center ml-auto space-x-2 lg:space-x-4">
-                    <!-- Tombol Buka Search khusus Mobile -->
                     <button v-if="!isVendor" @click="isMobileSearchOpen = !isMobileSearchOpen" class="flex md:hidden btn btn-ghost btn-sm btn-circle text-base-content/70 hover:bg-base-200">
                         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-5 h-5">
                             <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
                         </svg>
                     </button>
+
+                    <!-- Icon Live Chat (identik dengan ThemeSwitcher) -->
+                    <Link
+                        v-if="!isVendor"
+                        :href="liveChatHref"
+                        title="Live Chat"
+                        aria-label="Live Chat"
+                        class="relative btn btn-ghost btn-circle"
+                    >
+                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                stroke-width="2"
+                                d="M12 20.25c4.97 0 9-3.694 9-8.25s-4.03-8.25-9-8.25S3 7.444 3 12c0 2.104.859 4.023 2.273 5.485.432.447.74 1.04.586 1.641a4.483 4.483 0 01-.923 1.785A5.969 5.969 0 006 21c1.282 0 2.47-.402 3.445-1.087.81.22 1.668.337 2.555.337z"
+                            />
+                        </svg>
+                        <span
+                            v-if="formattedLiveChatBadge"
+                            class="absolute -top-0.5 -right-0.5 min-w-4.5 h-4.5 px-1 flex items-center justify-center rounded-full bg-error text-error-content text-[10px] font-black leading-none"
+                        >
+                            {{ formattedLiveChatBadge }}
+                        </span>
+                    </Link>
 
                     <ThemeSwitcher />
                     <div class="h-6 w-0.5 bg-base-300 mx-1"></div>
@@ -303,7 +448,7 @@ const doGlobalSearch = () => {
                 </div>
             </header>
 
-            <main class="flex-1 w-full min-w-0 px-4 pb-24 lg:px-8 md:pb-12">
+            <main class="flex-1 w-full min-w-0 px-4 lg:px-8" :class="isLiveChatPage ? 'pb-4 md:pb-6' : 'pb-24 md:pb-12'">
                 <slot />
             </main>
         </div>

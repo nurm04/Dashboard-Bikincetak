@@ -10,13 +10,17 @@ use App\Services\LiveChatService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
+use Inertia\Inertia;
 
 class PesanChatController extends Controller
 {
     public function __construct(
         private readonly LiveChatService $liveChatService
     ) {}
+
+    private const BATAS_MENIT_EDIT_HAPUS = 10;
 
     public function store(Request $request, string $id_room)
     {
@@ -83,10 +87,18 @@ class PesanChatController extends Controller
             'isi_pesan' => 'required|string',
         ]);
 
-        $pesan = PesanChat::findOrFail($id_pesan_chat);
+        $pesan = PesanChat::withTrashed()->findOrFail($id_pesan_chat);
+
+        if ($this->isPesanTerhapus($pesan)) {
+            return back()->with('error', 'Pesan yang sudah dihapus tidak dapat diubah.');
+        }
 
         if ($pesan->id_pengirim_user !== $request->user()->id) {
             return back()->with('error', 'Hanya pengirim yang dapat mengedit pesan.');
+        }
+
+        if ($pesan->created_at && $pesan->created_at->diffInMinutes(now()) > self::BATAS_MENIT_EDIT_HAPUS) {
+            return back()->with('error', 'Pesan yang sudah dikirim lebih dari 10 menit tidak dapat diubah.');
         }
 
         $pesan->update([
@@ -99,20 +111,51 @@ class PesanChatController extends Controller
 
     public function destroy(Request $request, string $id_pesan_chat)
     {
-        $pesan = PesanChat::findOrFail($id_pesan_chat);
+        $pesan = PesanChat::withTrashed()->findOrFail($id_pesan_chat);
 
         if ($pesan->id_pengirim_user !== $request->user()->id) {
             return back()->with('error', 'Hanya pengirim yang dapat menghapus pesan.');
         }
 
-        $pesan->delete();
+        if ($pesan->created_at && $pesan->created_at->diffInMinutes(now()) > self::BATAS_MENIT_EDIT_HAPUS) {
+            return back()->with('error', 'Pesan yang sudah dikirim lebih dari 10 menit tidak dapat dihapus.');
+        }
+
+        DB::transaction(function () use ($pesan) {
+            $now = now();
+            $table = $pesan->getTable();
+
+            if (Schema::hasColumn($table, 'dihapus_pada')) {
+                $pesan->forceFill(['dihapus_pada' => $now])->save();
+            }
+
+            if (method_exists($pesan, 'lampiran')) {
+                foreach ($pesan->lampiran as $lamp) {
+                    if ($lamp->path_file) {
+                        Storage::disk($lamp->disk ?: 'public')->delete($lamp->path_file);
+                    }
+                }
+                $pesan->lampiran()->delete();
+            }
+
+            if (! $pesan->trashed()) {
+                $pesan->delete();
+            }
+        });
 
         return back()->with('success', 'Pesan dihapus.');
     }
 
+    private function isPesanTerhapus(PesanChat $pesan): bool
+    {
+        return ! empty($pesan->dihapus_pada)
+            || ! empty($pesan->deleted_at)
+            || (bool) ($pesan->is_deleted ?? false);
+    }
+
     public function toggleBintang(Request $request, string $id_pesan_chat)
     {
-        $pesan = PesanChat::findOrFail($id_pesan_chat);
+        $pesan = PesanChat::withTrashed()->findOrFail($id_pesan_chat);
         $starred = $this->liveChatService->toggleBintangPesan($pesan, $request->user());
 
         return back()->with('success', $starred ? 'Pesan ditandai bintang.' : 'Bintang pesan dihapus.');
@@ -121,6 +164,7 @@ class PesanChatController extends Controller
     public function daftarBintang(Request $request)
     {
         $items = PesanBintangChat::with([
+            'pesan' => fn ($q) => $q->withTrashed(),
             'pesan.room.customer.user',
             'pesan.lampiran',
             'pesan.rekomendasi.items',
@@ -138,18 +182,35 @@ class PesanChatController extends Controller
     public function tandaiDibaca(Request $request, string $id_room, string $id_pesan_chat)
     {
         $room = RoomChat::findOrFail($id_room);
-        $pesan = PesanChat::where('id_room', $room->id_room)
+        $pesan = PesanChat::withTrashed()
+            ->where('id_room', $room->id_room)
             ->where('id_pesan_chat', $id_pesan_chat)
             ->firstOrFail();
 
-        $this->liveChatService->tandaiDibaca($room, $pesan, $request->user(), 'staf');
+        DB::transaction(function () use ($room, $pesan, $request) {
+            $now = now();
+
+            PesanChat::withTrashed()
+                ->where('id_room', $room->id_room)
+                ->where('tipe_pengirim', 'customer')
+                ->whereNull('waktu_dibaca')
+                ->where('created_at', '<=', $pesan->created_at ?? $now)
+                ->update(['waktu_dibaca' => $now]);
+
+            if (is_null($pesan->waktu_dibaca)) {
+                $pesan->update(['waktu_dibaca' => $now]);
+            }
+
+            $this->liveChatService->tandaiDibaca($room, $pesan, $request->user(), 'staf');
+        });
 
         return back();
     }
 
     public function downloadLampiran(string $id_lampiran)
     {
-        $pesan = PesanChat::whereHas('lampiran', fn ($q) => $q->where('id_lampiran', $id_lampiran))
+        $pesan = PesanChat::withTrashed()
+            ->whereHas('lampiran', fn ($q) => $q->where('id_lampiran', $id_lampiran))
             ->with(['lampiran' => fn ($q) => $q->where('id_lampiran', $id_lampiran)])
             ->firstOrFail();
 

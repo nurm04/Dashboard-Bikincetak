@@ -55,7 +55,8 @@ class PesanChat extends Model
 
     public function balasKe(): BelongsTo
     {
-        return $this->belongsTo(self::class, 'balas_ke_id_pesan_chat', 'id_pesan_chat');
+        return $this->belongsTo(self::class, 'balas_ke_id_pesan_chat', 'id_pesan_chat')
+            ->withTrashed();
     }
 
     public function balasan(): HasMany

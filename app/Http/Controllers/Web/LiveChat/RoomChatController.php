@@ -4,13 +4,13 @@ namespace App\Http\Controllers\Web\LiveChat;
 
 use App\Http\Controllers\Controller;
 use App\Models\Customer;
-use App\Models\Pesan;
+use App\Models\PengaturanWeb;
 use App\Models\PesanChat;
 use App\Models\RoomChat;
 use App\Models\Staf;
+use App\Models\Voucher;
 use App\Services\LiveChatService;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Inertia\Inertia;
 
@@ -28,7 +28,7 @@ class RoomChatController extends Controller
         $query = RoomChat::with([
             'customer.user',
             'staf.user',
-            'pesanTerakhir',
+            'pesanTerakhir' => fn ($q) => $q->withTrashed(),
         ])->orderByDesc('waktu_pesan_terakhir');
 
         if ($request->filled('search')) {
@@ -69,27 +69,64 @@ class RoomChatController extends Controller
         $room = RoomChat::with([
             'customer.user',
             'customer.alamat',
+            'customer.roleCustomer',
             'staf.user',
             'riwayatAktif.staf.user',
             'riwayatPenanganan' => fn ($q) => $q->with(['staf.user', 'dilakukanOleh'])->limit(30),
         ])->findOrFail($id_room);
 
-        $messages = PesanChat::with([
-            'pengirim',
-            'lampiran',
-            'balasKe.lampiran',
-            'rekomendasi.items.finishing',
-            'bintang' => fn ($q) => $q->where('user_id', $user->id),
-        ])
+        $messages = PesanChat::withTrashed()
+            ->with([
+                'pengirim',
+                'lampiran',
+                'balasKe' => fn ($q) => $q->withTrashed()->with('lampiran'),
+                'rekomendasi.items.finishing',
+                'bintang' => fn ($q) => $q->where('user_id', $user->id),
+            ])
             ->where('id_room', $room->id_room)
             ->orderBy('created_at')
+            ->orderBy('id_pesan_chat')
             ->limit(100)
             ->get();
 
-        $rooms = RoomChat::with(['customer.user', 'staf.user', 'pesanTerakhir'])
+        $rooms = RoomChat::with([
+            'customer.user',
+            'staf.user',
+            'pesanTerakhir' => fn ($q) => $q->withTrashed(),
+        ])
             ->orderByDesc('waktu_pesan_terakhir')
             ->limit(50)
             ->get();
+
+        $vouchers = Voucher::where('is_active', true)
+            ->where('berlaku_dari', '<=', now())
+            ->where('berlaku_sampai', '>=', now())
+            ->where(function ($query) {
+                $query->whereNull('kuota_penggunaan')
+                    ->orWhere('kuota_penggunaan', '>', 0);
+            })
+            ->get();
+
+        $decodePengaturan = static function ($nilai): array {
+            if (is_array($nilai)) {
+                return $nilai;
+            }
+            if (is_string($nilai) && $nilai !== '') {
+                $decoded = json_decode($nilai, true);
+                if (is_array($decoded)) {
+                    return $decoded;
+                }
+            }
+            return [];
+        };
+
+        $kurirRajaOngkir = PengaturanWeb::where('grup', 'kurir_rajaongkir')
+            ->get()
+            ->mapWithKeys(fn ($item) => [$item->kunci => $decodePengaturan($item->nilai)]);
+
+        $kurirLainnya = PengaturanWeb::where('grup', 'kurir_lainnya')
+            ->get()
+            ->mapWithKeys(fn ($item) => [$item->kunci => $decodePengaturan($item->nilai)]);
 
         $isAdmin = $this->isAdmin($user);
         $hasEligibleOrder = $this->liveChatService->customerPunyaOrderSiapLepas($room->id_customer);
@@ -102,6 +139,9 @@ class RoomChatController extends Controller
             'bisaDilepas' => $isAdmin || $hasEligibleOrder,
             'isStafAssigned' => $staf && $room->id_staf === $staf->id_staf,
             'stafList' => Staf::with('user')->get(),
+            'vouchers' => $vouchers,
+            'kurirRajaOngkir' => $kurirRajaOngkir,
+            'kurirLainnya' => $kurirLainnya,
         ]);
     }
 

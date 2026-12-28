@@ -11,6 +11,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 
 class PesanChatController extends Controller
@@ -29,15 +30,17 @@ class PesanChatController extends Controller
         $room = $this->liveChatService->getOrCreateRoom($customer);
         $userId = $request->user()->id;
 
-        $messages = PesanChat::with([
-            'pengirim:id,name,role',
-            'lampiran',
-            'balasKe.lampiran',
-            'rekomendasi.items.finishing',
-            'bintang' => fn ($q) => $q->where('user_id', $userId),
-        ])
+        $messages = PesanChat::withTrashed()
+            ->with([
+                'pengirim:id,name,role',
+                'lampiran',
+                'balasKe' => fn ($q) => $q->withTrashed()->with('lampiran'),
+                'rekomendasi.items.finishing',
+                'bintang' => fn ($q) => $q->where('user_id', $userId),
+            ])
             ->where('id_room', $room->id_room)
             ->orderByDesc('created_at')
+            ->orderByDesc('id_pesan_chat')
             ->paginate((int) $request->input('per_page', 30));
 
         $messages->getCollection()->transform(function (PesanChat $msg) {
@@ -48,6 +51,7 @@ class PesanChatController extends Controller
                 });
             }
             $msg->setAttribute('is_starred', $msg->bintang->isNotEmpty());
+            $msg->setAttribute('is_deleted', $this->isPesanTerhapus($msg));
             return $msg;
         });
 
@@ -81,7 +85,8 @@ class PesanChatController extends Controller
         $room = $this->liveChatService->getOrCreateRoom($customer);
 
         if (!empty($validated['balas_ke_id_pesan_chat'])) {
-            $validReply = PesanChat::where('id_pesan_chat', $validated['balas_ke_id_pesan_chat'])
+            $validReply = PesanChat::withTrashed()
+                ->where('id_pesan_chat', $validated['balas_ke_id_pesan_chat'])
                 ->where('id_room', $room->id_room)
                 ->exists();
 
@@ -127,7 +132,10 @@ class PesanChatController extends Controller
 
             DB::commit();
 
-            $pesan->load(['lampiran', 'balasKe.lampiran']);
+            $pesan->load([
+                'lampiran',
+                'balasKe' => fn ($q) => $q->withTrashed()->with('lampiran'),
+            ]);
 
             return response()->json([
                 'success' => true,
@@ -150,7 +158,12 @@ class PesanChatController extends Controller
             'isi_pesan' => 'required|string|max:5000',
         ]);
 
-        $pesan = PesanChat::findOrFail($id_pesan_chat);
+        $pesan = PesanChat::withTrashed()->findOrFail($id_pesan_chat);
+
+        if ($this->isPesanTerhapus($pesan)) {
+            return response()->json(['success' => false, 'message' => 'Pesan yang sudah dihapus tidak dapat diubah.'], 422);
+        }
+
         if ($pesan->id_pengirim_user !== $request->user()->id) {
             return response()->json(['success' => false, 'message' => 'Tidak diizinkan mengedit pesan ini.'], 403);
         }
@@ -168,12 +181,35 @@ class PesanChatController extends Controller
 
     public function destroy(Request $request, string $id_pesan_chat): JsonResponse
     {
-        $pesan = PesanChat::findOrFail($id_pesan_chat);
+        $pesan = PesanChat::withTrashed()->findOrFail($id_pesan_chat);
         if ($pesan->id_pengirim_user !== $request->user()->id) {
             return response()->json(['success' => false, 'message' => 'Tidak diizinkan menghapus pesan ini.'], 403);
         }
 
-        $pesan->delete();
+        DB::transaction(function () use ($pesan) {
+            if (method_exists($pesan, 'lampiran')) {
+                foreach ($pesan->lampiran as $lamp) {
+                    if ($lamp->path_file) {
+                        Storage::disk($lamp->disk ?: 'public')->delete($lamp->path_file);
+                    }
+                }
+                $pesan->lampiran()->delete();
+            }
+
+            if (method_exists($this->liveChatService, 'tandaiPesanDihapus')) {
+                $this->liveChatService->tandaiPesanDihapus($pesan);
+            } else {
+                $table = $pesan->getTable();
+                $update = ['isi_pesan' => null, 'waktu_diedit' => null];
+                if (Schema::hasColumn($table, 'dihapus_pada')) {
+                    $update['dihapus_pada'] = now();
+                }
+                $pesan->forceFill($update)->save();
+                if (!$pesan->trashed()) {
+                    $pesan->delete();
+                }
+            }
+        });
 
         return response()->json([
             'success' => true,
@@ -184,7 +220,7 @@ class PesanChatController extends Controller
     public function toggleBintang(Request $request, string $id_pesan_chat): JsonResponse
     {
         $customer = $request->user()->customer;
-        $pesan = PesanChat::findOrFail($id_pesan_chat);
+        $pesan = PesanChat::withTrashed()->findOrFail($id_pesan_chat);
 
         $room = RoomChat::where('id_room', $pesan->id_room)->first();
         if (!$customer || !$room || $room->id_customer !== $customer->id_customer) {
@@ -206,9 +242,13 @@ class PesanChatController extends Controller
             return response()->json(['success' => false, 'message' => 'Profil customer tidak ditemukan.'], 403);
         }
 
-        $items = PesanBintangChat::with(['pesan.lampiran', 'pesan.rekomendasi.items'])
+        $items = PesanBintangChat::with([
+            'pesan' => fn ($q) => $q->withTrashed(),
+            'pesan.lampiran',
+            'pesan.rekomendasi.items',
+        ])
             ->where('user_id', $request->user()->id)
-            ->whereHas('pesan.room', fn ($q) => $q->where('id_customer', $customer->id_customer))
+            ->whereHas('pesan', fn ($q) => $q->withTrashed()->whereHas('room', fn ($rq) => $rq->where('id_customer', $customer->id_customer)))
             ->orderByDesc('dibintangi_pada')
             ->paginate(30);
 
@@ -221,9 +261,9 @@ class PesanChatController extends Controller
     public function tandaiDibaca(Request $request, string $id_pesan_chat): JsonResponse
     {
         $customer = $request->user()->customer;
-        $pesan = PesanChat::with('room')->findOrFail($id_pesan_chat);
+        $pesan = PesanChat::withTrashed()->with('room')->findOrFail($id_pesan_chat);
 
-        if (!$customer || $pesan->room->id_customer !== $customer->id_customer) {
+        if (!$customer || !$pesan->room || $pesan->room->id_customer !== $customer->id_customer) {
             return response()->json(['success' => false, 'message' => 'Akses ditolak.'], 403);
         }
 
@@ -235,15 +275,23 @@ class PesanChatController extends Controller
     public function downloadLampiran(Request $request, string $id_lampiran)
     {
         $customer = $request->user()->customer;
-        $pesan = PesanChat::with(['room', 'lampiran' => fn ($q) => $q->where('id_lampiran', $id_lampiran)])
+        $pesan = PesanChat::withTrashed()
+            ->with(['room', 'lampiran' => fn ($q) => $q->where('id_lampiran', $id_lampiran)])
             ->whereHas('lampiran', fn ($q) => $q->where('id_lampiran', $id_lampiran))
             ->firstOrFail();
 
-        if (!$customer || $pesan->room->id_customer !== $customer->id_customer) {
+        if (!$customer || !$pesan->room || $pesan->room->id_customer !== $customer->id_customer) {
             return response()->json(['success' => false, 'message' => 'Akses ditolak.'], 403);
         }
 
         $lampiran = $pesan->lampiran->firstOrFail();
         return Storage::disk($lampiran->disk)->download($lampiran->path_file, $lampiran->nama_file);
+    }
+
+    private function isPesanTerhapus(PesanChat $pesan): bool
+    {
+        return !empty($pesan->deleted_at)
+            || !empty($pesan->dihapus_pada)
+            || (bool) ($pesan->is_deleted ?? false);
     }
 }

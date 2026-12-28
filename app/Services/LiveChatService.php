@@ -168,7 +168,6 @@ class LiveChatService
             $statusSebelumnya = $locked->status_penanganan;
             $stafLamaId = $locked->id_staf;
 
-            // Tutup sesi riwayat aktif sebelumnya bila ada
             if ($locked->id_riwayat_aktif) {
                 RiwayatPenangananRoomChat::where('id_riwayat', $locked->id_riwayat_aktif)
                     ->whereNull('selesai_ditangani_pada')
@@ -251,7 +250,7 @@ class LiveChatService
     }
 
     // =========================================================================
-    // 2. PESAN CHAT, LAMPIRAN, BINTANG & BACA
+    // 2. PESAN CHAT, LAMPIRAN, BINTANG, HAPUS & BACA
     // =========================================================================
 
     /**
@@ -290,6 +289,77 @@ class LiveChatService
 
             return $pesan;
         });
+    }
+
+    /**
+     * Soft-delete pesan_chat sambil mempertahankan baris (withTrashed) & ringkasan room.
+     */
+    public function tandaiPesanDihapus(PesanChat $pesan): PesanChat
+    {
+        return DB::transaction(function () use ($pesan) {
+            $lockedPesan = PesanChat::withTrashed()
+                ->where('id_pesan_chat', $pesan->id_pesan_chat)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $now = now();
+
+            $lockedPesan->forceFill([
+                'isi_pesan' => null,
+                'waktu_diedit' => null,
+                'latitude' => null,
+                'longitude' => null,
+                'nama_lokasi' => null,
+                'alamat_lokasi' => null,
+            ])->save();
+
+            if (!$lockedPesan->trashed()) {
+                $lockedPesan->delete();
+            }
+
+            $lockedPesan->refresh();
+
+            $room = RoomChat::where('id_room', $lockedPesan->id_room)
+                ->lockForUpdate()
+                ->first();
+
+            if ($room) {
+                $this->sinkronkanUlangPesanTerakhirRoom($room);
+            }
+
+            return $lockedPesan;
+        });
+    }
+
+    /**
+     * Sinkronkan ulang ringkasan & id pesan terakhir room berdasarkan pesan terbaru (termasuk yang terhapus).
+     */
+    public function sinkronkanUlangPesanTerakhirRoom(RoomChat $room): void
+    {
+        $last = PesanChat::withTrashed()
+            ->where('id_room', $room->id_room)
+            ->orderByDesc('created_at')
+            ->orderByDesc('id_pesan_chat')
+            ->first();
+
+        if (!$last) {
+            RoomChat::where('id_room', $room->id_room)->update([
+                'id_pesan_chat_terakhir' => null,
+                'ringkasan_pesan_terakhir' => null,
+                'waktu_pesan_terakhir' => null,
+            ]);
+            return;
+        }
+
+        $ringkasan = $last->trashed()
+            ? 'pesan dihapus'
+            : $this->buildRingkasanPesan($last);
+
+        RoomChat::where('id_room', $room->id_room)->update([
+            'id_pesan_chat_terakhir' => $last->id_pesan_chat,
+            'ringkasan_pesan_terakhir' => mb_strimwidth($ringkasan, 0, 160, '...'),
+            'waktu_pesan_terakhir' => $last->created_at ?? now(),
+        ]);
     }
 
     /**
@@ -337,23 +407,36 @@ class LiveChatService
     }
 
     /**
-     * Catat status baca pesan per user & reset counter unread room.
+     * Catat status baca pesan per user, tandai pesan lawan bicara s.d. waktu pesan ini sebagai terbaca, & reset counter unread room.
      */
     public function tandaiDibaca(RoomChat $room, PesanChat $pesan, User $user, string $pembacaTipe): void
     {
         DB::transaction(function () use ($room, $pesan, $user, $pembacaTipe) {
+            $now = now();
+
             BacaPesanChat::firstOrCreate(
                 [
                     'id_pesan_chat' => $pesan->id_pesan_chat,
                     'user_id' => $user->id,
                 ],
                 [
-                    'dibaca_pada' => now(),
+                    'dibaca_pada' => $now,
                 ]
             );
 
+            $lawanTipe = $pembacaTipe === 'staf' ? 'customer' : 'staf';
+
+            PesanChat::withTrashed()
+                ->where('id_room', $room->id_room)
+                ->where('tipe_pengirim', $lawanTipe)
+                ->whereNull('waktu_dibaca')
+                ->where('created_at', '<=', $pesan->created_at ?? $now)
+                ->update(['waktu_dibaca' => $now]);
+
             if ($pesan->waktu_dibaca === null) {
-                $pesan->update(['waktu_dibaca' => now()]);
+                PesanChat::withTrashed()
+                    ->where('id_pesan_chat', $pesan->id_pesan_chat)
+                    ->update(['waktu_dibaca' => $now]);
             }
 
             if ($pembacaTipe === 'customer') {
@@ -472,6 +555,10 @@ class LiveChatService
 
     private function buildRingkasanPesan(PesanChat $pesan): string
     {
+        if ($pesan->trashed()) {
+            return 'pesan dihapus';
+        }
+
         return match ($pesan->jenis_pesan) {
             'gambar' => $pesan->isi_pesan ?: 'Foto',
             'video' => $pesan->isi_pesan ?: 'Video',

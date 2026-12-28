@@ -29,7 +29,7 @@ class RoomChatController extends Controller
         $room = $this->liveChatService->getOrCreateRoom($customer);
         $room->load([
             'staf.user:id,name',
-            'pesanTerakhir.lampiran',
+            'pesanTerakhir' => fn ($q) => $q->withTrashed()->with('lampiran'),
         ]);
 
         return response()->json([
@@ -59,7 +59,12 @@ class RoomChatController extends Controller
             ], 403);
         }
 
-        $room = RoomChat::where('id_customer', $customer->id_customer)->first();
+        $room = RoomChat::with([
+            'pesanTerakhir' => fn ($q) => $q->withTrashed(),
+        ])
+            ->where('id_customer', $customer->id_customer)
+            ->first();
+
         if (!$room) {
             return response()->json([
                 'success' => true,
