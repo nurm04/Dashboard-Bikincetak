@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Events\PesanChatBaruEvent;
 use App\Http\Controllers\Controller;
 use App\Models\PesanBintangChat;
 use App\Models\PesanChat;
@@ -133,15 +134,21 @@ class PesanChatController extends Controller
             DB::commit();
 
             $pesan->load([
+                'pengirim:id,name,role',
                 'lampiran',
                 'balasKe' => fn ($q) => $q->withTrashed()->with('lampiran'),
+                'rekomendasi.items.finishing',
             ]);
+
+            broadcast(new PesanChatBaruEvent($pesan))->toOthers();
 
             return response()->json([
                 'success' => true,
                 'message' => 'Pesan berhasil dikirim.',
                 'data' => $pesan,
             ], 201);
+
+
         } catch (\Throwable $e) {
             DB::rollBack();
             Log::error('API LiveChat store pesan gagal: ' . $e->getMessage());

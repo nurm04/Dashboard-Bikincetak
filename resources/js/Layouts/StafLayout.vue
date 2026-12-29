@@ -263,12 +263,15 @@ onMounted(() => {
             }
 
             window.Echo.channel('live-chat-channel')
-                .listen('.pesan.baru', () => {
+                .listen('.pesan.baru', (e) => {
+                    window.dispatchEvent(new CustomEvent('livechat:pesan-baru', { detail: e }));
+
                     if (!window.location.pathname.startsWith('/live-chat')) {
                         liveChatUnreadCount.value += 1;
                     }
                 })
-                .listen('.pesan.dibaca', () => {
+                .listen('.pesan.dibaca', (e) => {
+                    window.dispatchEvent(new CustomEvent('livechat:pesan-dibaca', { detail: e }));
                     void fetchLiveChatUnreadCount();
                 });
         }

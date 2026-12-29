@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Web\LiveChat;
 
+use App\Events\PesanChatBaruEvent;
 use App\Http\Controllers\Controller;
 use App\Models\PesanBintangChat;
 use App\Models\PesanChat;
@@ -73,6 +74,16 @@ class PesanChatController extends Controller
             }
 
             DB::commit();
+
+            $pesan->load([
+                'pengirim:id,name,role',
+                'lampiran',
+                'balasKe' => fn ($q) => $q->withTrashed()->with('lampiran'),
+                'rekomendasi.items.finishing',
+            ]);
+
+            broadcast(new PesanChatBaruEvent($pesan));
+
             return back()->with('success', 'Pesan terkirim.');
         } catch (\Throwable $e) {
             DB::rollBack();

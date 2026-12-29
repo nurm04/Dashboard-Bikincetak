@@ -762,6 +762,31 @@ onMounted(() => {
 onUnmounted(() => {
     if (clockTimer) clearInterval(clockTimer);
 });
+
+const handleRealtimePesanBaru = (e) => {
+    const payload = e?.detail;
+    const msg = payload?.pesan;
+    const roomId = payload?.id_room ?? msg?.id_room;
+    const activeRoomId = props.activeRoom?.id_room;
+
+    if (!msg || !activeRoomId || String(roomId) !== String(activeRoomId)) return;
+
+    const exists = localMessages.value.some(
+        (m) => String(m.id_pesan_chat) === String(msg.id_pesan_chat)
+    );
+    if (!exists) {
+        localMessages.value.push(msg);
+        void scrollToBottom();
+    }
+};
+
+onMounted(() => {
+    window.addEventListener('livechat:pesan-baru', handleRealtimePesanBaru);
+});
+
+onUnmounted(() => {
+    window.removeEventListener('livechat:pesan-baru', handleRealtimePesanBaru);
+});
 </script>
 
 <template>
